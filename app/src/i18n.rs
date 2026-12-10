@@ -5,8 +5,8 @@ use kemxtri_host::error::{CommandError, MessageDto, ParamDto};
 
 use crate::i18n_catalog::{EN, ID};
 
-/// UI language: English by default, or Bahasa Indonesia (parity with the
-/// former web catalog in `src/lib/i18n`).
+/// UI language. The shell currently locks this to English (no language
+/// option in Settings yet); the Indonesian catalog is kept dormant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
     #[default]

@@ -286,7 +286,7 @@ impl Shell {
             code_searched: false,
             code_totals: None,
             dark: settings.dark,
-            lang: settings.lang,
+            lang: Lang::En, // English-only UI (no language option yet)
             settings_path,
             sidebar_collapsed: false,
             dash_wristbands: Vec::new(),
@@ -2511,31 +2511,6 @@ impl Shell {
                                 this.save_settings();
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .w_32()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(self.t("settings.language")),
-                            )
-                            .child(
-                                RadioGroup::new("language")
-                                    .children(["English", "Bahasa Indonesia"])
-                                    .selected_index(Some(match self.lang {
-                                        Lang::En => 0,
-                                        Lang::Id => 1,
-                                    }))
-                                    .on_change(cx.listener(|this, value, _, cx| {
-                                        this.lang = if *value == 1 { Lang::Id } else { Lang::En };
-                                        this.save_settings();
-                                        cx.notify();
-                                    })),
-                            ),
                     )
                     .child(
                         div()
