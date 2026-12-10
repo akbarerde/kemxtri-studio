@@ -8,7 +8,6 @@ Requires Windows 10/11 and Rust 1.100.0 (MSVC), pinned in `rust-toolchain.toml`.
 
 ```bash
 cargo run                                      # builds and opens the app (default member: app/)
-cargo hot                                      # same, plus auto-rebuild + restart on every save
 cargo build --release -p kemxtri-studio        # portable exe with embedded app icon
 ```
 
@@ -43,9 +42,13 @@ cargo test --workspace --locked -j 1
 
 ### Live preview
 
-`cargo run` opens the app once. For development, use the repo alias **`cargo hot`** (defined in `.cargo/config.toml`, requires `cargo install cargo-watch` once): it builds, opens the app, and rebuilds + restarts it automatically on every source change. Cargo does not allow aliasing over the builtin `run`, so `hot` is the watch entry point and `run` stays the plain one.
+`cargo run` builds and opens the app once. For auto-rebuild + restart on every save, use an external watcher when wanted:
 
-The GPUI `hot-reload` feature is also enabled for `dx serve --hot-patch` (state-preserving patches), but Dioxus CLI 0.7.11 currently fails to build this workspace on Windows (`Missing rustc capture`, then a link error via its rustc wrapper), so `cargo hot` is the working path today.
+```bash
+cargo watch -x run          # requires: cargo install cargo-watch
+```
+
+The GPUI `hot-reload` feature is enabled for `dx serve --hot-patch`, but Dioxus CLI 0.7.11 currently fails to build this workspace on Windows (`Missing rustc capture`, then a link error through its rustc wrapper).
 
 UI copy lives in `app/src/i18n_catalog.rs` (English only for now). Brand assets live in `app/assets/brand/`; `favicon.ico` is embedded into the exe at build time.
 
