@@ -32,7 +32,7 @@ impl Fonts {
     }
 }
 
-/// Applies the KEMXTRI zinc design tokens (docs/DESIGN.md) to the global theme.
+/// Applies the KEMXTRI zinc design tokens to the global theme.
 pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
     fn c(hex: u32) -> Hsla {
         rgb(hex).into()
@@ -96,7 +96,7 @@ pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
                 l: 1.,
                 a: 0.1,
             };
-            // Preset quirk kept faithful: blue sidebar primary in dark (DESIGN.md Known Gaps).
+            // Preset quirk kept faithful: blue sidebar primary in dark.
             theme.sidebar_primary = c(0x4f46e5);
             theme.sidebar_primary_foreground = c(0xfafafa);
             theme.colors.list = c(0x18181b);
