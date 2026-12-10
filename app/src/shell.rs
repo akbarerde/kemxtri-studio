@@ -1,8 +1,8 @@
-//! GPUI shell: window chrome (inset sidebar + header) with placeholder pages.
+//! GPUI shell: window chrome (inset sidebar + header) only.
 //!
-//! Pages are rebuilt one at a time from scratch; each `Page` currently
-//! renders a placeholder until its turn comes. State and handlers for a
-//! page are added together with that page.
+//! All pages have been removed; they are rebuilt one at a time from
+//! scratch. State and handlers for a page are added together with
+//! that page, and `content` renders it.
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Sizable as _;
@@ -430,8 +430,10 @@ impl Shell {
             .child(self.breadcrumb(cx))
     }
 
-    fn placeholder_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger_foreground);
+    fn content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        // No pages yet: content is intentionally empty until pages are
+        // rebuilt one at a time. Only shell-level errors surface here.
+        let danger = cx.theme().danger_foreground;
         let error = self.error.clone();
         v_flex()
             .flex_1()
@@ -440,12 +442,6 @@ impl Shell {
             .overflow_y_scroll()
             .p_6()
             .gap_4()
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.page.title()),
-            )
             .when(error.is_some(), |this| {
                 this.child(
                     div()
@@ -454,16 +450,6 @@ impl Shell {
                         .child(error.unwrap_or_default()),
                 )
             })
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(self.t("gpui.shell.rebuilding")),
-            )
-    }
-
-    fn content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.placeholder_page(cx)
     }
 }
 
