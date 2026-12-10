@@ -9,11 +9,11 @@ This repository holds only Studio. An earlier multi-app system was removed and r
 
 ## How it is built
 
-The shell is GPUI (via GPUI Kit 0.13, which pins a GPUI snapshot) in the `gpui-app` crate: GPU-rendered native windows, no WebView. The backend is Rust (edition 2024) in module crates under `crates/`, composed by the shared host layer in `crates/host` (startup, SQLite storage, app state, and cross-module workflows) and the thin GPUI composition root in `gpui-app`. Data lives in SQLite through `rusqlite`.
+The shell is GPUI (via GPUI Kit 0.13, which pins a GPUI snapshot) in the `app` crate: GPU-rendered native windows, no WebView. The backend is Rust (edition 2024) in module crates under `crates/`, composed by the shared host layer in `crates/host` (startup, SQLite storage, app state, and cross-module workflows) and the thin GPUI composition root in `app`. Data lives in SQLite through `rusqlite`.
 
 Print output uses `pdf-writer` and `hayro-write`. Previews rasterize with `hayro`, glyph outlines come from `skrifa`, and QR codes from `qrcode`. Preview and generate work runs on background threads inside the same process; there is no IPC boundary.
 
-The interface follows [docs/DESIGN.md](docs/DESIGN.md): the zinc design tokens from the shadcn/ui preset `bcivVvIe` (Nova style) mapped onto the GPUI Component theme, Tabler-free Lucide icons from GPUI Kit assets, and self-hosted Geist, Geist Mono, and Bricolage Grotesque variable fonts bundled from `gpui-app/assets/fonts/`.
+The interface follows [docs/DESIGN.md](docs/DESIGN.md): the zinc design tokens from the shadcn/ui preset `bcivVvIe` (Nova style) mapped onto the GPUI Component theme, Tabler-free Lucide icons from GPUI Kit assets, and self-hosted Geist, Geist Mono, and Bricolage Grotesque variable fonts bundled from `app/assets/fonts/`.
 
 ## Getting started
 
@@ -25,9 +25,9 @@ Run the app:
 cargo run
 ```
 
-(`cargo run` defaults to the `gpui-app` workspace member.)
+(`cargo run` defaults to the `app` workspace member.)
 
-To build the release binary, run `cargo build --release -p kemxtri-gpui`. It writes `target\release\kemxtri-gpui.exe`, a portable executable. Installer packaging is not set up yet; see the GPUI Kit packaging docs when it is.
+To build the release binary, run `cargo build --release -p kemxtri-studio`. It writes `target\release\kemxtri-studio.exe`, a portable executable. Installer packaging is not set up yet; see the GPUI Kit packaging docs when it is.
 
 Because releases are promoted manually, you can run `.\scripts\release-checksums.ps1 -InstallerPath <exe>` after building a release binary and upload the generated `<name>.exe.sha256` beside it, verifying downloads against it before installing.
 
@@ -66,16 +66,16 @@ While a wristband is still locked from its last Generate, the Generate tab offer
 
 ## Language
 
-Settings → Appearance switches the whole app between English (the default) and Bahasa Indonesia: numbers and dates (10.000, 0,1 mm) and backend messages included. Copy lives in `gpui-app/src/i18n_catalog.rs` (the `EN` and `ID` tables, originating from the former `src/lib/i18n/{en,id}/` catalogs); keep both tables key-aligned. The backend sends each message as a key with its slot values, so a new message in Rust needs its key in both catalogs. A key the catalog lacks falls back to the backend's log text. Printed sheets, file names, data files, and the log do not depend on the language.
+Settings → Appearance switches the whole app between English (the default) and Bahasa Indonesia: numbers and dates (10.000, 0,1 mm) and backend messages included. Copy lives in `app/src/i18n_catalog.rs` (the `EN` and `ID` tables, originating from the former `src/lib/i18n/{en,id}/` catalogs); keep both tables key-aligned. The backend sends each message as a key with its slot values, so a new message in Rust needs its key in both catalogs. A key the catalog lacks falls back to the backend's log text. Printed sheets, file names, data files, and the log do not depend on the language.
 
 ## Scripts
 
-Run from the repository root (`just` wraps the same cargo commands; see the [justfile](justfile)).
+Run from the repository root.
 
 | Command                                              | Description                                                        |
 | ---------------------------------------------------- | ------------------------------------------------------------------ |
 | `cargo run`                                          | Start Studio (GPUI shell)                                          |
-| `cargo build --release -p kemxtri-gpui`              | Build the release binary                                         |
+| `cargo build --release -p kemxtri-studio`              | Build the release binary                                         |
 | `cargo fmt --all`                                    | Format all Rust sources                                          |
 | `cargo fmt --all --check`                            | Check rustfmt                                                      |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Clippy with warnings as errors                                  |
@@ -85,7 +85,7 @@ Run from the repository root (`just` wraps the same cargo commands; see the [jus
 
 ```text
 kemxtri/
-├── gpui-app/             # crate kemxtri-gpui: GPUI shell (main, shell views, theme, i18n, settings)
+├── app/             # crate kemxtri-studio: GPUI shell (main, shell views, theme, i18n, settings)
 ├── crates/
 │   ├── kernel/           # crate kemxtri-kernel: units, geometry, color, ids, clock, messages
 │   ├── engine/           # print engine: PDF compose and inspect, raster, QR, glyphs
@@ -101,7 +101,7 @@ kemxtri/
 ├── scripts/              # release-checksums.ps1
 ├── .github/workflows/    # CI
 ├── Cargo.toml  rust-toolchain.toml  rustfmt.toml
-├── justfile  .editorconfig
+├── .editorconfig
 └── README.md  SECURITY.md  LICENSE
 ```
 
@@ -109,7 +109,7 @@ kemxtri/
 
 The kernel crate (`crates/kernel`) and each module's `domain` layer stay pure. They contain no IO, serialization, database, or framework code, and no `kemxtri-engine`. Modules reach the engine through their `infrastructure` adapters. One example is the artwork module's PDF inspector.
 
-Module crates never depend on each other. The host crate (`crates/host`) wires them together: the GPUI composition root in `gpui-app` owns startup, window, and views, and cross-module use cases (the Dashboard overview, previews, canvas checks, Generate, dataset workflows that change the quantity, and delete cascades) live in `crates/host/src/workflows/`.
+Module crates never depend on each other. The host crate (`crates/host`) wires them together: the GPUI composition root in `app` owns startup, window, and views, and cross-module use cases (the Dashboard overview, previews, canvas checks, Generate, dataset workflows that change the quantity, and delete cascades) live in `crates/host/src/workflows/`.
 
 Each module owns its tables, prefixed with the module name, and registers its migrations through `kemxtri-project-file` (re-exported as `kemxtri_host::db`).
 
@@ -117,7 +117,7 @@ Unit tests live next to the code they cover, in a crate's `tests/` folder or a w
 
 ## Design system
 
-The UI follows [docs/DESIGN.md](docs/DESIGN.md), the complete KEMXTRI design system: zinc Paper & Ink tokens (from the shadcn/ui preset `bcivVvIe`, Nova style), Bricolage Grotesque headings with Geist body text and Geist Mono for aligned data, a 10px base radius, and flat-by-default surfaces. The GPUI theme mapping lives in `gpui-app/src/theme.rs`; components come from GPUI Kit (`gpui-component`), with behavior from `gpui-base` where the shell builds its own presentation.
+The UI follows [docs/DESIGN.md](docs/DESIGN.md), the complete KEMXTRI design system: zinc Paper & Ink tokens (from the shadcn/ui preset `bcivVvIe`, Nova style), Bricolage Grotesque headings with Geist body text and Geist Mono for aligned data, a 10px base radius, and flat-by-default surfaces. The GPUI theme mapping lives in `app/src/theme.rs`; components come from GPUI Kit (`gpui-component`), with behavior from `gpui-base` where the shell builds its own presentation.
 
 ## Code style
 

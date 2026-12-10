@@ -4356,24 +4356,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kemxtri-gpui"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "gpui-kit",
- "kemxtri-artwork",
- "kemxtri-dataset",
- "kemxtri-export",
- "kemxtri-host",
- "kemxtri-kernel",
- "kemxtri-merge",
- "kemxtri-projects",
- "rfd",
- "serde_json",
- "time",
-]
-
-[[package]]
 name = "kemxtri-host"
 version = "0.1.0"
 dependencies = [
@@ -4453,6 +4435,24 @@ dependencies = [
  "rusqlite",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kemxtri-studio"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "gpui-kit",
+ "kemxtri-artwork",
+ "kemxtri-dataset",
+ "kemxtri-export",
+ "kemxtri-host",
+ "kemxtri-kernel",
+ "kemxtri-merge",
+ "kemxtri-projects",
+ "rfd",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

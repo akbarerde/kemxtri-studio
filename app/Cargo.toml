@@ -1,5 +1,5 @@
 [package]
-name = "kemxtri-gpui"
+name = "kemxtri-studio"
 description = "KEMXTRI Studio (GPUI shell): native GPUI composition root."
 version.workspace = true
 edition.workspace = true

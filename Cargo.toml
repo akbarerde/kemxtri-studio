@@ -14,10 +14,10 @@ members = [
     "crates/project-file",
     "crates/projects",
     "crates/kernel",
-    "gpui-app",
+    "app",
 ]
 default-members = [
-    "gpui-app",
+    "app",
 ]
 
 [workspace.package]

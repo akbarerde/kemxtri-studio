@@ -381,12 +381,12 @@ The shell is being rewritten from Tauri + React to **GPUI** via
 Architecture: domain crates (`crates/*`) → `kemxtri-host` (startup,
 storage, state, workflows — extracted from the Tauri shell, no Tauri
 dependency) → shells. The Tauri shell remains as a thin re-export +
-commands layer until parity; `gpui-app` (`kemxtri-gpui`, now the
+commands layer until parity; `app` (`kemxtri-studio`, now the
 workspace default member) is the GPUI composition root.
 
 Migrated: bootstrap (data dir, instance lock, log, migrations,
 maintenance threads), bundled variable fonts (Geist, Geist Mono,
-Bricolage Grotesque from `gpui-app/assets/fonts/`), zinc theme tokens
+Bricolage Grotesque from `app/assets/fonts/`), zinc theme tokens
 above mapped onto GPUI Component `Theme` (light + dark palettes),
 app shell (288px sidebar, 48px header), Projects page (list +
 create) and project wristband list, Dashboard (stats + 90-day
@@ -413,7 +413,7 @@ editor (elements keep their stored values).
 
 The Create Data builder has since migrated as well (column
 drafts with the TS validation rules ported). i18n now lives in
-`gpui-app/src/i18n_catalog.rs` (en/id, generated from the former
+`app/src/i18n_catalog.rs` (en/id, generated from the former
 TS catalogs) with a persisted language + dark-mode choice in
 `settings.json`. The old Tauri/React frontend has been removed;
 this repository is Rust-only (GPUI shell + host + domain crates).
