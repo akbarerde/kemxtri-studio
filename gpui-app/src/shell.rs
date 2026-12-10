@@ -1,18 +1,20 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
+    SidebarToggleButton,
 };
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Selectable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, FontWeight, Image, ImageFormat, InteractiveElement as _,
     IntoElement, MouseButton, ObjectFit, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, img, px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
+    div, img, px,
 };
 use kemxtri_artwork::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, ArtworkKindDto};
 use kemxtri_dataset::{
@@ -142,6 +144,9 @@ pub struct Shell {
     dark: bool,
     lang: Lang,
     settings_path: PathBuf,
+    sidebar_collapsed: bool,
+    header_search: Entity<InputState>,
+    _header_sub: Subscription,
     app_info: Option<AppInfo>,
     wb_tab: WbTab,
     wristband: Option<WristbandDto>,
@@ -229,6 +234,19 @@ impl Shell {
                 &[],
             ))
         });
+        let header_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::translate(
+                settings.lang,
+                "registry.search",
+                &[],
+            ))
+        });
+        let header_sub = cx.subscribe(&header_search, |this, state, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let query = state.read(cx).value().to_string();
+                this.open_search(query, cx);
+            }
+        });
         let ov_name = cx.new(|cx| InputState::new(window, cx));
         let ov_description = cx.new(|cx| InputState::new(window, cx));
         let ov_category = cx.new(|cx| InputState::new(window, cx));
@@ -262,6 +280,9 @@ impl Shell {
             dark: settings.dark,
             lang: settings.lang,
             settings_path,
+            sidebar_collapsed: false,
+            header_search,
+            _header_sub: header_sub,
             app_info,
             wb_tab: WbTab::Overview,
             wristband: None,
@@ -540,18 +561,43 @@ impl Shell {
     fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         Sidebar::new("kemxtri-sidebar")
+            .collapsible(true)
+            .collapsed(self.sidebar_collapsed)
             .header(
                 SidebarHeader::new().child(
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(IconName::Frame)
                         .child(
                             div()
-                                .font_family(self.fonts.heading.clone())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(self.t("gpui.appName")),
-                        ),
+                                .size_8()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().sidebar_primary)
+                                .text_color(cx.theme().sidebar_primary_foreground)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(IconName::Frame).small()),
+                        )
+                        .when(!self.sidebar_collapsed, |this| {
+                            this.child(
+                                v_flex()
+                                    .gap_0()
+                                    .child(
+                                        div()
+                                            .font_family(self.fonts.heading.clone())
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(self.t("gpui.appName")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(self.t("gpui.tagline")),
+                                    ),
+                            )
+                        }),
                 ),
             )
             .child(
@@ -617,12 +663,88 @@ impl Shell {
             )
             .footer(
                 SidebarFooter::new().child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(self.t("gpui.tagline")),
+                    Button::new("nav-user")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .on_click(cx.listener(|this, _, _, cx| this.open(Page::Settings, cx)))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .size_7()
+                                        .rounded_full()
+                                        .bg(cx.theme().sidebar_primary)
+                                        .text_color(cx.theme().sidebar_primary_foreground)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(Icon::new(IconName::User).small()),
+                                )
+                                .when(!self.sidebar_collapsed, |this| {
+                                    this.child(
+                                        v_flex()
+                                            .flex_1()
+                                            .gap_0()
+                                            .child(
+                                                div().text_sm().child(self.t("gpui.nav.operator")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(self.t("gpui.nav.localWorkspace")),
+                                            ),
+                                    )
+                                    .child(Icon::new(IconName::ChevronsUpDown).small())
+                                }),
+                        ),
                 ),
             )
+    }
+
+    fn breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let segments: Vec<String> = match &self.page {
+            Page::Dashboard => vec![self.t("nav.dashboard")],
+            Page::Projects => vec![self.t("dashboard.projects")],
+            Page::ProjectDetail { name, .. } => {
+                vec![self.t("dashboard.projects"), name.clone()]
+            }
+            Page::Wristband { project_name, .. } => {
+                vec![self.t("dashboard.projects"), project_name.clone()]
+            }
+            Page::Exports => vec![self.t("gpui.nav.exports")],
+            Page::CodeRegistry => vec![self.t("registry.title")],
+            Page::Settings => vec![self.t("nav.settings")],
+            Page::Help => vec![self.t("nav.help")],
+        };
+        let last = segments.len().saturating_sub(1);
+        h_flex()
+            .items_center()
+            .gap_1()
+            .children(segments.into_iter().enumerate().flat_map(|(i, segment)| {
+                let is_last = i == last;
+                let text = div()
+                    .text_sm()
+                    .when(is_last, |this| this.font_weight(FontWeight::MEDIUM))
+                    .when(!is_last, |this| this.text_color(muted))
+                    .child(segment)
+                    .into_any_element();
+                if is_last {
+                    vec![text]
+                } else {
+                    vec![
+                        text,
+                        Icon::new(IconName::ChevronRight)
+                            .small()
+                            .text_color(muted)
+                            .into_any_element(),
+                    ]
+                }
+            }))
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -631,14 +753,63 @@ impl Shell {
             .h_12()
             .px_4()
             .items_center()
+            .gap_3()
             .border_b_1()
             .border_color(border)
             .bg(background)
             .child(
-                div()
-                    .font_family(self.fonts.heading.clone())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.page.title(self.lang)),
+                SidebarToggleButton::new()
+                    .collapsed(self.sidebar_collapsed)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_collapsed = !this.sidebar_collapsed;
+                        cx.notify();
+                    })),
+            )
+            .child(self.breadcrumb(cx))
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w_64()
+                            .child(Input::new(&self.header_search).id("header-search")),
+                    )
+                    .child(
+                        Button::new("header-search-btn")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Search)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let query = this.header_search.read(cx).value().to_string();
+                                this.open_search(query, cx)
+                            })),
+                    ),
+            )
+            .child(
+                Button::new("header-user")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.open(Page::Settings, cx)))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size_7()
+                                    .rounded_full()
+                                    .bg(cx.theme().primary)
+                                    .text_color(cx.theme().primary_foreground)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(Icon::new(IconName::User).small()),
+                            )
+                            .child(div().text_sm().child(self.t("gpui.nav.operator")))
+                            .child(Icon::new(IconName::ChevronDown).small()),
+                    ),
             )
     }
 
@@ -847,6 +1018,24 @@ impl Shell {
             })))
     }
 
+    fn run_code_search(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.code_searched = true;
+        match self.service.search_codes(query) {
+            Ok(found) => {
+                self.code_results = found.matches;
+                self.code_more = found.more;
+                self.error = None;
+            }
+            Err(error) => self.set_error(&error),
+        }
+        cx.notify();
+    }
+
+    fn open_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.open(Page::CodeRegistry, cx);
+        self.run_code_search(&query, cx);
+    }
+
     fn codes_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let (border, muted, danger, radius) = (
             cx.theme().border,
@@ -896,16 +1085,7 @@ impl Shell {
                             .label(self.t("gpui.common.search"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let query = this.code_query.read(cx).value().to_string();
-                                this.code_searched = true;
-                                match this.service.search_codes(&query) {
-                                    Ok(found) => {
-                                        this.code_results = found.matches;
-                                        this.code_more = found.more;
-                                        this.error = None;
-                                    }
-                                    Err(error) => this.set_error(&error),
-                                }
-                                cx.notify();
+                                this.run_code_search(&query, cx);
                             })),
                     ),
             )
@@ -4226,18 +4406,36 @@ fn fmt_date(ms: f64) -> String {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (background, foreground) = (cx.theme().background, cx.theme().foreground);
+        let (background, foreground, sidebar_bg, border, radius) = (
+            cx.theme().background,
+            cx.theme().foreground,
+            cx.theme().sidebar,
+            cx.theme().border,
+            cx.theme().radius_lg,
+        );
         h_flex()
             .size_full()
-            .bg(background)
+            .bg(sidebar_bg)
             .text_color(foreground)
-            .child(div().w_72().flex_none().child(self.sidebar(cx)))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.header(cx))
-                    .child(self.content(cx)),
+                div()
+                    .when(self.sidebar_collapsed, |this| this.w_12())
+                    .when(!self.sidebar_collapsed, |this| this.w_72())
+                    .flex_none()
+                    .child(self.sidebar(cx)),
+            )
+            .child(
+                div().flex_1().min_w_0().p_2().pl_0().child(
+                    v_flex()
+                        .size_full()
+                        .rounded(radius)
+                        .border_1()
+                        .border_color(border)
+                        .bg(background)
+                        .shadow_sm()
+                        .child(self.header(cx))
+                        .child(self.content(cx)),
+                ),
             )
     }
 }
@@ -4355,6 +4553,14 @@ mod tests {
             window.render_frame(cx);
             window.click("dark-mode", cx);
             assert!(shell.read(cx).dark);
+
+            window.click("collapse", cx);
+            assert!(shell.read(cx).sidebar_collapsed);
+
+            window.click("header-search", cx);
+            window.input("Alpha", cx);
+            window.click("header-search-btn", cx);
+            assert!(matches!(shell.read(cx).page, Page::CodeRegistry));
         })
         .unwrap();
 

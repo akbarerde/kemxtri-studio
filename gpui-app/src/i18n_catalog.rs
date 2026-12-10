@@ -3090,6 +3090,8 @@ pub static EN: &[(&str, &str, &str)] = &[
     ("gpui.artwork.kindPng", "PNG", ""),
     ("gpui.data.sourceCreated", "Created", ""),
     ("gpui.data.sourceImported", "Imported", ""),
+    ("gpui.nav.localWorkspace", "Local workspace", ""),
+    ("gpui.nav.operator", "Operator", ""),
 ];
 
 pub static ID: &[(&str, &str, &str)] = &[
@@ -6184,4 +6186,6 @@ pub static ID: &[(&str, &str, &str)] = &[
     ("gpui.artwork.kindPng", "PNG", ""),
     ("gpui.data.sourceCreated", "Dibuat", ""),
     ("gpui.data.sourceImported", "Impor", ""),
+    ("gpui.nav.localWorkspace", "Ruang kerja lokal", ""),
+    ("gpui.nav.operator", "Operator", ""),
 ];
