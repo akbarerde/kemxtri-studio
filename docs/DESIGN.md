@@ -258,10 +258,10 @@ a one-pixel spine drift is a defect, fixed at its structural owner
 ## Page rebuild state
 
 Pages are rebuilt one at a time from scratch on this system. The
-current shell renders chrome (inset sidebar + header) with
-placeholder pages; each page's state, handlers, and service wiring
-land together with that page. Service-layer workflows in
-`crates/host` are unaffected and reused as pages return.
+current shell is intentionally blank — an empty window with no
+chrome yet; each step adds its own layout, state, handlers, and
+service wiring. Service-layer workflows in `crates/host` are
+unaffected and reused as pages return.
 
 ## Do's and Don'ts
 
