@@ -13,6 +13,9 @@ test-support = ["gpui-kit/test-support"]
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 base64.workspace = true
 gpui-kit.workspace = true

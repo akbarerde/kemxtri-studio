@@ -17,7 +17,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, FontWeight, Image, ImageFormat, InteractiveElement as _,
     IntoElement, MouseButton, ObjectFit, ParentElement as _, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
-    div, img, linear_color_stop, linear_gradient, px,
+    div, img, linear_color_stop, linear_gradient, px, svg,
 };
 use kemxtri_artwork::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, ArtworkKindDto};
 use kemxtri_dataset::{
@@ -640,20 +640,12 @@ impl Shell {
                                             this.child(div().flex_1())
                                         })
                                         .child(
-                                            div()
-                                                .size_7()
-                                                .rounded_full()
-                                                .border_2()
-                                                .border_color(cx.theme().foreground)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(
-                                                    div()
-                                                        .size_1()
-                                                        .rounded_full()
-                                                        .bg(cx.theme().foreground),
-                                                ),
+                                            svg()
+                                                .path("brand/mark.svg")
+                                                .w(px(17.))
+                                                .h(px(28.))
+                                                .flex_none()
+                                                .text_color(cx.theme().foreground),
                                         )
                                         .when(!self.sidebar_collapsed, |this| {
                                             this.child(
@@ -2565,6 +2557,13 @@ impl Shell {
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.t("settings.about.title")),
+                    )
+                    .child(
+                        svg()
+                            .path("brand/logo.svg")
+                            .w(px(186.))
+                            .h(px(28.))
+                            .text_color(cx.theme().foreground),
                     )
                     .when(info.is_none(), |this| {
                         this.child(

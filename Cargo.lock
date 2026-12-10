@@ -4442,6 +4442,7 @@ name = "kemxtri-studio"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "embed-resource",
  "gpui-kit",
  "kemxtri-artwork",
  "kemxtri-dataset",
