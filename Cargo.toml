@@ -1,0 +1,102 @@
+[workspace]
+resolver = "3"
+# Studio-only repo: KEMXTRI Studio plus the shared crates it is built from.
+# The full multi-app workspace (Console, web apps, Core API/Worker) is
+# archived under tag `archive/full-products-2026-12-09`.
+members = [
+    "crates/artwork",
+    "crates/dataset",
+    "crates/engine",
+    "crates/export",
+    "crates/host",
+    "crates/merge",
+    "crates/production",
+    "crates/project-file",
+    "crates/projects",
+    "crates/kernel",
+    "gpui-app",
+]
+default-members = [
+    "gpui-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "UNLICENSED"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+# Workspace crates
+kemxtri-kernel = { path = "crates/kernel" }
+kemxtri-engine = { path = "crates/engine" }
+kemxtri-production = { path = "crates/production" }
+kemxtri-project-file = { path = "crates/project-file" }
+kemxtri-artwork = { path = "crates/artwork" }
+kemxtri-dataset = { path = "crates/dataset" }
+kemxtri-export = { path = "crates/export" }
+kemxtri-merge = { path = "crates/merge" }
+kemxtri-projects = { path = "crates/projects" }
+kemxtri-host = { path = "crates/host" }
+
+# External crates
+thiserror = "2"
+tempfile = "3"
+uuid = { version = "1", features = ["v7"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+flate2 = "1"
+gpui-kit = "0.13"
+pdf-writer = "0.15"
+hayro-write = "0.7"
+hayro = "=0.7.1"
+hayro-syntax = "0.7"
+skrifa = "0.42"
+qrcode = { version = "=0.14.1", default-features = false }
+miniz_oxide = "0.8"
+moxcms = "0.8"
+png = "0.18"
+zune-jpeg = "0.5"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.10"
+csv = "1.4"
+calamine = "0.38"
+rust_xlsxwriter = "0.92"
+rfd = { version = "0.17", default-features = false }
+time = { version = "0.3", features = ["local-offset"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+
+# Heavy dependencies (PDF rendering) are too slow unoptimized; this keeps
+# `cargo run` previews usable. Workspace crates stay at opt-level 0.
+[profile.dev.package."*"]
+opt-level = 2
+
+# GPUI/GPUI Kit at full speed even in dev (runtime, not compile time).
+[profile.dev.package.gpui-pre]
+opt-level = 3
+[profile.dev.package.gpui-pre-platform]
+opt-level = 3
+[profile.dev.package.gpui-component]
+opt-level = 3
+[profile.dev.package.gpui-kit]
+opt-level = 3
+[profile.dev.package.gpui-kit-assets]
+opt-level = 3
+[profile.dev.package.taffy]
+opt-level = 3
+[profile.dev.package.ttf-parser]
+opt-level = 3

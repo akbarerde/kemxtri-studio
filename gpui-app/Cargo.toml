@@ -1,0 +1,31 @@
+[package]
+name = "kemxtri-gpui"
+description = "KEMXTRI Studio (GPUI shell): native GPUI composition root."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+test-support = ["gpui-kit/test-support"]
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[dependencies]
+base64.workspace = true
+gpui-kit.workspace = true
+kemxtri-artwork.workspace = true
+kemxtri-dataset.workspace = true
+kemxtri-export.workspace = true
+kemxtri-host.workspace = true
+kemxtri-kernel.workspace = true
+kemxtri-merge.workspace = true
+kemxtri-projects.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+time.workspace = true
+
+[lints]
+workspace = true
