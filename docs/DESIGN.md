@@ -1,285 +1,282 @@
 ---
 name: KEMXTRI Studio
-description: Design system generated from shadcn/ui preset bcivVvIe (Nova, zinc).
-preset:
-  code: "bcivVvIe"
-  version: "b"
-  style: "nova"
-  baseColor: "zinc"
-  theme: "zinc"
-  chartColor: "zinc"
-  iconLibrary: "tabler"
-  font: "geist"
-  fontHeading: "inherit"
-  radius: "default"
-  menuAccent: "subtle"
-  menuColor: "default"
-  url: "https://ui.shadcn.com/create?preset=bcivVvIe"
-generatedWith: "npx shadcn@latest init --preset bcivVvIe --base ui-sdk --template vite --pointer"
-colors:
-  background: "oklch(1 0 0)"
-  foreground: "oklch(0.141 0.005 285.823)"
-  card: "oklch(1 0 0)"
-  card-foreground: "oklch(0.141 0.005 285.823)"
-  popover: "oklch(1 0 0)"
-  popover-foreground: "oklch(0.141 0.005 285.823)"
-  primary: "oklch(0.21 0.006 285.885)"
-  primary-foreground: "oklch(0.985 0 0)"
-  secondary: "oklch(0.967 0.001 286.375)"
-  secondary-foreground: "oklch(0.21 0.006 285.885)"
-  muted: "oklch(0.967 0.001 286.375)"
-  muted-foreground: "oklch(0.552 0.016 285.938)"
-  accent: "oklch(0.967 0.001 286.375)"
-  accent-foreground: "oklch(0.21 0.006 285.885)"
-  destructive: "oklch(0.577 0.245 27.325)"
-  border: "oklch(0.92 0.004 286.32)"
-  input: "oklch(0.92 0.004 286.32)"
-  ring: "oklch(0.705 0.015 286.067)"
-  chart-1: "oklch(0.871 0.006 286.286)"
-  chart-2: "oklch(0.552 0.016 285.938)"
-  chart-3: "oklch(0.442 0.017 285.786)"
-  chart-4: "oklch(0.37 0.013 285.805)"
-  chart-5: "oklch(0.274 0.006 286.033)"
-  sidebar: "oklch(0.985 0 0)"
-  sidebar-foreground: "oklch(0.141 0.005 285.823)"
-  sidebar-primary: "oklch(0.21 0.006 285.885)"
-  sidebar-primary-foreground: "oklch(0.985 0 0)"
-  sidebar-accent: "oklch(0.967 0.001 286.375)"
-  sidebar-accent-foreground: "oklch(0.21 0.006 285.885)"
-  sidebar-border: "oklch(0.92 0.004 286.32)"
-  sidebar-ring: "oklch(0.705 0.015 286.067)"
-colorsDark:
-  background: "oklch(0.141 0.005 285.823)"
-  foreground: "oklch(0.985 0 0)"
-  card: "oklch(0.21 0.006 285.885)"
-  card-foreground: "oklch(0.985 0 0)"
-  popover: "oklch(0.21 0.006 285.885)"
-  popover-foreground: "oklch(0.985 0 0)"
-  primary: "oklch(0.92 0.004 286.32)"
-  primary-foreground: "oklch(0.21 0.006 285.885)"
-  secondary: "oklch(0.274 0.006 286.033)"
-  secondary-foreground: "oklch(0.985 0 0)"
-  muted: "oklch(0.274 0.006 286.033)"
-  muted-foreground: "oklch(0.705 0.015 286.067)"
-  accent: "oklch(0.274 0.006 286.033)"
-  accent-foreground: "oklch(0.985 0 0)"
-  destructive: "oklch(0.704 0.191 22.216)"
-  border: "oklch(1 0 0 / 10%)"
-  input: "oklch(1 0 0 / 15%)"
-  ring: "oklch(0.552 0.016 285.938)"
-  chart-1: "oklch(0.871 0.006 286.286)"
-  chart-2: "oklch(0.552 0.016 285.938)"
-  chart-3: "oklch(0.442 0.017 285.786)"
-  chart-4: "oklch(0.37 0.013 285.805)"
-  chart-5: "oklch(0.274 0.006 286.033)"
-  sidebar: "oklch(0.21 0.006 285.885)"
-  sidebar-foreground: "oklch(0.985 0 0)"
-  sidebar-primary: "oklch(0.488 0.243 264.376)"
-  sidebar-primary-foreground: "oklch(0.985 0 0)"
-  sidebar-accent: "oklch(0.274 0.006 286.033)"
-  sidebar-accent-foreground: "oklch(0.985 0 0)"
-  sidebar-border: "oklch(1 0 0 / 10%)"
-  sidebar-ring: "oklch(0.552 0.016 285.938)"
-typography:
-  fontSans: "'Geist Variable', sans-serif"
-  fontHeading: "var(--font-sans)"
-rounded:
-  base: "0.625rem (10px)"
-  sm: "calc(var(--radius) * 0.6) = 6px"
-  md: "calc(var(--radius) * 0.8) = 8px"
-  lg: "var(--radius) = 10px"
-  xl: "calc(var(--radius) * 1.4) = 14px"
-  2xl: "calc(var(--radius) * 1.8) = 18px"
-  3xl: "calc(var(--radius) * 2.2) = 22px"
-  4xl: "calc(var(--radius) * 2.6) = 26px"
+description: GPUI Kit design system — native, quiet, precise desktop interface (gpui-kit 0.13).
+framework:
+  gpuiKit: "0.13.0"
+  gpui: "gpui-pre 0.3.16 (pinned GPUI snapshot)"
+  layers: ["gpui", "gpui-base", "gpui-component", "gpui-kit"]
+fonts:
+  sans: "Geist Variable"
+  mono: "Geist Mono Variable"
+  heading: "Bricolage Grotesque Variable"
+theme:
+  mode: "light | dark (persisted in settings.json)"
+  radius: "10px"
+  radiusLarge: "16px"
+  controlHeight: "32px (small)"
+assets:
+  icons: "gpui-kit-assets full catalog (AllAssets)"
+  brand: "app/assets/brand/"
+  appIcon: "app/assets/brand/favicon.ico (embedded via build.rs)"
+language: "English only (locked; no option in Settings yet)"
 ---
 
-# Design System — preset `bcivVvIe`
+# Design System — GPUI Kit
 
-This document is generated from the shadcn/ui preset **`bcivVvIe`**
-only. Every token value below comes from the preset's generated CSS
-(`src/index.css` of a project initialized with
-`npx shadcn@latest init --preset bcivVvIe --base ui-sdk --template vite --pointer`)
-and the preset axes from `npx shadcn@latest preset decode bcivVvIe`.
-Never decode preset codes by hand; regenerate them with the CLI.
+This document defines how KEMXTRI Studio is designed and built on
+**GPUI Kit** (`gpui-kit 0.13`, pinned GPUI snapshot `gpui-pre 0.3.16`).
+It follows the [GPUI Kit Design Guides](https://gpui-kit.com/docs/design-guides):
+native, quiet, precise desktop interfaces where content, hierarchy,
+and interaction carry the experience.
 
-## Preset axes
+## Architecture
 
-| Axis | Value |
-| ---- | ----- |
-| Code / version | `bcivVvIe` / `b` |
-| Style | `nova` (project style: `ui-sdk-nova`) |
-| Base | `ui-sdk` (`@ui-sdk/react` primitives) |
-| Base color / theme / chart color | `zinc` / `zinc` / `zinc` |
-| Icon library | `tabler` (`@tabler/icons-react`) |
-| Font / heading font | `geist` / `inherit` (heading = sans) |
-| Radius | `default` (`--radius: 0.625rem`) |
-| Menu accent / menu color | `subtle` / `default` |
-| Pointer cursor | enabled (`--pointer`): buttons use `cursor: pointer` |
-| CSS variables | on (`cssVariables: true`) — components consume tokens, never raw palette classes |
+| Layer | Role |
+| ----- | ---- |
+| `gpui` (`gpui-pre`) | UI runtime: entities, windows, elements, layout, rendering |
+| `gpui-base` | Unstyled behavior: state, focus, overlays, virtual lists, semantic tokens |
+| `gpui-component` | Styled component library: 75+ components, themes, data tables, charts, dock, code editor |
+| `gpui-kit` | One-dependency entry point re-exporting GPUI + Base + Component + assets |
 
-Preset URL: <https://ui.shadcn.com/create?preset=bcivVvIe>
+The app depends on `gpui-kit` only. All component features are
+enabled in the workspace manifest (`decimal`, `speech`, `syntect`,
+and the full `tree-sitter` grammar set for the code editor);
+`gpui-fast`, `inspector`, and `profiler` stay off — those are
+renderer/tooling variants, not components.
 
 ## Principles
 
-1. **Semantic tokens only.** Components reference `background`, `foreground`, `primary`, `muted-foreground`, `border`, `ring`, … — never raw zinc steps or one-off hex.
-2. **One accent.** The zinc ink ramp carries action and selection; charts share the same hue family. No second accent color.
-3. **Flat by default.** Surfaces separate by token steps (`card` on `background`, `sidebar` beside `background`) and the preset's base `border-border` hairline. Shadows are not part of the token set.
-4. **Compose, don't reinvent.** Settings = Card + form controls; dashboard = Sidebar + Card + Chart + Table. Use built-in variants (`variant`, `size`) before custom classes.
-5. **Dark-mode safe.** Every component works in `:root` and `.dark` by consuming variables; no manual `dark:` color overrides.
+1. **Clarity before personality.** The primary task and next action read clearly before any brand expression.
+2. **Composition before invention.** Start from Kit components; create a primitive only when its behavior is genuinely new.
+3. **Tokens before values.** Colors, radii, spacing, and type come from `cx.theme()` semantic roles — never isolated literals at call sites.
+4. **Desktop before web convention.** Persistent sidebar, tabs, menus, keyboard paths, and region-owned scrolling are the structure.
+5. **State must be visible.** Hover, focus, selection, disabled, loading, validation, and destructive states each look distinct.
+6. **Geometry explains containment.** Radii, insets, and hairlines describe one hierarchy; nested surfaces use concentric radii (`inner ≈ max(0, outer − gap)`).
 
-## Colors
+## Color & themes
 
-Oklch values exactly as generated. Light is `:root`; dark is `.dark`.
-The chart ramp is identical in both themes.
+Read every color from `cx.theme()` by semantic role:
+`background`/`foreground` (main surface/text), `card`/`popover`/
+`sidebar` (+ foregrounds), `muted`/`muted_foreground` (supporting
+information), `primary` (principal action/selection), `border`/
+`input` (structure), `ring` (focus), `danger` (destructive only),
+`chart_1…chart_5` (data series). Never encode meaning by color
+alone, and verify custom surfaces in light and dark.
 
-| Token | Light | Dark |
-| ----- | ----- | ---- |
-| `background` | `oklch(1 0 0)` | `oklch(0.141 0.005 285.823)` |
-| `foreground` | `oklch(0.141 0.005 285.823)` | `oklch(0.985 0 0)` |
-| `card` / `popover` | `oklch(1 0 0)` | `oklch(0.21 0.006 285.885)` |
-| `card-foreground` / `popover-foreground` | `oklch(0.141 0.005 285.823)` | `oklch(0.985 0 0)` |
-| `primary` | `oklch(0.21 0.006 285.885)` | `oklch(0.92 0.004 286.32)` |
-| `primary-foreground` | `oklch(0.985 0 0)` | `oklch(0.21 0.006 285.885)` |
-| `secondary` / `muted` / `accent` | `oklch(0.967 0.001 286.375)` | `oklch(0.274 0.006 286.033)` |
-| `secondary-foreground` / `accent-foreground` | `oklch(0.21 0.006 285.885)` | `oklch(0.985 0 0)` |
-| `muted-foreground` | `oklch(0.552 0.016 285.938)` | `oklch(0.705 0.015 286.067)` |
-| `destructive` | `oklch(0.577 0.245 27.325)` | `oklch(0.704 0.191 22.216)` |
-| `border` / `input` | `oklch(0.92 0.004 286.32)` | `oklch(1 0 0 / 10%)` / `oklch(1 0 0 / 15%)` |
-| `ring` | `oklch(0.705 0.015 286.067)` | `oklch(0.552 0.016 285.938)` |
-| `chart-1` | `oklch(0.871 0.006 286.286)` | same |
-| `chart-2` | `oklch(0.552 0.016 285.938)` | same |
-| `chart-3` | `oklch(0.442 0.017 285.786)` | same |
-| `chart-4` | `oklch(0.37 0.013 285.805)` | same |
-| `chart-5` | `oklch(0.274 0.006 286.033)` | same |
-| `sidebar` | `oklch(0.985 0 0)` | `oklch(0.21 0.006 285.885)` |
-| `sidebar-foreground` / `sidebar-accent-foreground` | `oklch(0.141 0.005 285.823)` / `oklch(0.21 0.006 285.885)` | `oklch(0.985 0 0)` (both) |
-| `sidebar-primary` | `oklch(0.21 0.006 285.885)` | `oklch(0.488 0.243 264.376)` |
-| `sidebar-primary-foreground` | `oklch(0.985 0 0)` | `oklch(0.985 0 0)` |
-| `sidebar-accent` | `oklch(0.967 0.001 286.375)` | `oklch(0.274 0.006 286.033)` |
-| `sidebar-border` | `oklch(0.92 0.004 286.32)` | `oklch(1 0 0 / 10%)` |
-| `sidebar-ring` | `oklch(0.705 0.015 286.067)` | `oklch(0.552 0.016 285.938)` |
+Raw hex belongs **only** inside theme definitions. This app's
+single definition point is `app/src/theme.rs`:
 
-Base layer (from the generated CSS): every element gets
-`border-border` + `outline-ring/50`; `body` is `bg-background
-text-foreground`; the root font is Geist (`font-sans`).
+| Role | Light | Dark |
+| ---- | ----- | ---- |
+| background | `#ffffff` | `#18181b` |
+| foreground | `#18181b` | `#fafafa` |
+| primary | `#27272a` | `#e4e4e7` (text `#27272a`) |
+| secondary / muted / accent | `#f4f4f5` | `#27272a` |
+| muted_foreground | `#71717a` | `#a1a1aa` |
+| border / input | `#e4e4e7` | white 10% / 15% alpha |
+| ring | `#a1a1aa` | `#71717a` |
+| sidebar | `#fafafa` | `#27272a` |
+| danger | `#dc2626` | `#f87171` (hover `#fca5a5`) |
+| charts 1–5 | `#d4d4d8`, `#71717a`, `#52525b`, `#3f3f46`, `#27272a` (both themes) |
 
-## Typography
+Dark `sidebar_primary` is the Kit preset blue `#4f46e5` — kept
+faithful to the theme definition.
 
-One family for everything: **Geist Variable** (`--font-sans`), with
-`--font-heading: var(--font-sans)` — headings inherit the sans.
-There is no separate display or mono token in this preset.
+Badges carry short state/count information only; keep most neutral
+and reserve semantic variants for real success/warning/danger
+states.
 
-| Utility | Size | Typical weight |
-| ------- | ---- | -------------- |
-| `text-xs` | 0.75rem | 400–500 (labels, captions) |
-| `text-sm` | 0.875rem | 500 (controls), 400 (body copy) |
-| `text-base` | 1rem | 400 (body) |
-| `text-lg` | 1.125rem | 500–600 (headings) |
-| `text-xl` | 1.25rem | 600 (headings) |
-| `text-2xl` | 1.5rem | 600 (page titles, KPI figures) |
+## Typography & rem
 
-Controls pair `text-sm` with `font-medium`; hierarchy comes from
-size and weight only — one family, no display face.
+Bundled variable fonts (`app/assets/fonts/`), registered at startup
+and picked by family name in `theme::Fonts`:
 
-## Spacing, radius, elevation
+- **Geist Variable** — interface text (the theme `font_family`).
+- **Geist Mono Variable** — codes, identifiers, paths, tabular figures.
+- **Bricolage Grotesque Variable** — display headings.
 
-- **Spacing:** Tailwind's 4px-based scale (`gap-1` = 0.25rem … `gap-6` = 1.5rem). Stack with `flex flex-col gap-*`; never `space-x-*`/`space-y-*`.
-- **Radius:** `--radius: 0.625rem` (10px) drives the scale — `sm` 6px, `md` 8px, `lg` 10px, `xl` 14px, `2xl` 18px, `3xl` 22px, `4xl` 26px. Controls use `rounded-lg`; cards `rounded-xl`.
-- **Elevation:** token steps, not shadows. `card`/`popover` surfaces sit on `background`; hairlines come from `border`. Focus elevation is the ring (`ring-3 ring-ring/50` on buttons).
+Type scales fluidly with the base font size through `Root`'s
+`rem`: use relative helpers (`text_sm()`, `gap_3()`, `p_4()`,
+`h_8()`, `size_4()`) instead of raw `px(...)` for layout, type, and
+icons. Fixed pixels are reserved for physical boundaries (hairlines,
+window insets, bitmap geometry). Hierarchy stays near 12/14/16/18/20px
+at the default base; test zoom at several base sizes.
+
+## Spacing, radius, density
+
+Semantic spacing scale: 2, 4, 8, 12, 16, 24, 32px (`xxs`…`xxl` via
+`cx.theme().spacing_tokens()`). Inside-before-outside: a component's
+padding belongs to it; the gap between components belongs to the
+parent. Title→description gaps are smaller than section gaps;
+repeated rows share alignment spines (leading edges, baselines,
+fixed trailing-action lanes). No double padding, no decorative
+indentation.
+
+Radius tiers come from the theme (`radius` 10px, `radius_lg` 16px);
+pick the closest tier — pills (`radius_full()`) only for intentional
+circles/badges. Rounded parents do not clip descendants in GPUI:
+give inner surfaces their own radius or clip.
+
+Density is medium by default; compact/small is for toolbars, menus,
+and data-dense screens. Change density for a whole context through
+component `Size` (`xsmall`/`small`/default/`large`), never by
+changing one control's height alone. Default control height is
+32px (`small`); table rows run 30–40px by density tier.
+
+## Layout shell
+
+One stable shell for the whole app:
+
+- **Sidebar workspace:** persistent 288px navigation sidebar
+  (collapsible to a 48px icon rail) beside the work area; sidebar
+  content scrolls internally, footer stays pinned.
+- **Inset panel:** the work surface is an inset rounded panel
+  (`radius_lg`, hairline border) under a 48px header: panel toggle,
+  separator, breadcrumb.
+- **Region-owned scrolling:** each pane scrolls itself (`flex_1()` +
+  `min_w_0()`/`min_h_0()` so children can shrink); the window never
+  scrolls as a whole. Scrollbars sit on the scrolling region's edge.
+- **Window:** minimum 1024×680, opens centered at 1440×900.
+- Narrowing behavior: preserve the primary task, give panes
+  documented minima, collapse secondary labels/inspectors, and move
+  low-frequency actions into menus — never hide an action without
+  another reachable path.
+
+Elevation explains stacking, not importance: flat base surface,
+hairlines define regions, stronger shadows only for popovers,
+menus, and dialogs (the topmost decision layer).
 
 ## Components
 
-Primitives come from `@ui-sdk/react`; shadcn wrappers own the
-visuals (`cva` variants). Rules that ship with the preset's
-components: items always inside their group (`SelectItem` →
-`SelectGroup`, `TabsTrigger` → `TabsList`, `CommandItem` →
-`CommandGroup`); forms use `FieldGroup`/`Field` with
-`data-invalid`/`aria-invalid` states; full Card composition
-(`CardHeader`, `CardTitle`, `CardDescription`, `CardContent`,
-`CardFooter`); `Badge` for status instead of custom spans;
-`Separator` instead of `<hr>`; `Skeleton` for loading; `Empty` for
-empty states; callouts use `Alert`.
+Everything below ships in `gpui-component` 0.13 and is available
+through `gpui_kit::component::*`. Compose these before hand-rolling
+markup; wrap a pattern in an application component only when it
+carries domain language.
 
-### Button (generated spec)
+- **Actions:** `Button` (variants below), `Link` (external URLs only), `DropdownMenu`, `ContextMenu`, `MenuBar` (`native_menu`), `Toolbar`.
+- **Forms:** `Input` (+ `Textarea`, `NumberInput`, `OtpInput`, `SearchInput`), `Checkbox`, `RadioGroup`, `Switch`, `Select`, `Combobox`, `Slider`, `Rating`, `ColorPicker`, `DatePicker`/`Calendar`/`TimeField`, `Form` (`form` module), `Label`, `Tag`/`Badge`.
+- **Navigation:** `Sidebar`, `Tab`/`Tabs`, `Breadcrumb`, `Pagination`, `Tree`, `List`/`VirtualList`, `Dock`, `Resizable`, `Collapsible`, `Accordion`, `Stepper`.
+- **Overlays:** `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `HoverCard`, `Tooltip`, `Command` (palette), `Notification`, `ContextMenu`.
+- **Data display:** `Table` (virtualized, sortable, resizable columns), `Chart` (`plot`, area/bar/line/pie/radar/candlestick/sankey), `Avatar`, `Badge`, `DescriptionList`, `GroupBox`, `Separator`, `Skeleton`, `Shimmer`, `Progress`, `Spinner`, `StatusBar`.
+- **Editing:** code editor (`input` with tree-sitter highlighting, diagnostics, completion), `Diff`, `Markdown`/rich text (`text`, `Message`, `MessageScroller`, `Bubble`, `Attachment`, `Marker`).
+- **Layout/misc:** `Scroll` (`Scrollable`), `SearchableList`, `GridLayout`, `TitleBar`, `WindowBorder` kit chrome, `Kbd` for shortcut hints, `Empty` for empty states, `LiveRegion` for announcements.
 
-Base: inline-flex, centered, `rounded-lg`, `text-sm font-medium`,
-16px icons (`size-4`), `focus-visible` ring (`border-ring` +
-`ring-3 ring-ring/50`), 1px press translation, disabled at 50%
-opacity with pointer events off, `aria-invalid` ring in
-`destructive/20` (dark: `/40`).
+### Buttons
 
-| Variant | Recipe |
-| ------- | ------ |
-| `default` | `bg-primary text-primary-foreground`, hover `bg-primary/80` |
-| `outline` | `border-border bg-background`, hover `bg-muted` (dark: `border-input bg-input/30`, hover `bg-input/50`) |
-| `secondary` | `bg-secondary text-secondary-foreground`, hover +5% foreground mix |
-| `ghost` | transparent; hover `bg-muted` (dark `/50`) |
-| `destructive` | `bg-destructive/10 text-destructive`, hover `/20`, invalid ring `/20` (dark `/40`) |
-| `link` | `text-primary underline-offset-4`, hover underline |
+Variants by meaning, not emphasis-by-default:
 
-| Size | Height | Padding | Text | Icon |
-| ---- | ------ | ------- | ---- | ---- |
-| `xs` | `h-6` (1.5rem) | `px-2` | `text-xs` | `size-3` |
-| `sm` | `h-7` (1.75rem) | `px-2.5` | `text-[0.8rem]` | `size-3.5` |
-| `default` | `h-8` (2rem) | `px-2.5`, `gap-1.5` | `text-sm` | `size-4` |
-| `lg` | `h-9` (2.25rem) | `px-2.5`, `gap-1.5` | `text-sm` | `size-4` |
-| `icon-xs` / `icon-sm` / `icon` / `icon-lg` | `size-6` / `size-7` / `size-8` / `size-9` | — | — | as size |
+| Variant | Use |
+| ------- | --- |
+| `primary()` | The one default commitment in a decision area (the Enter action) |
+| default | Ordinary visible commands (Add, Open, Refresh) |
+| `outline()` | Action needing a clear boundary, less emphasis |
+| `ghost()` | Quiet toolbar/inline actions, navigation rows |
+| `danger()` | Destructive commitment |
 
-Icon placement inside buttons uses `data-icon="inline-start"` /
-`data-icon="inline-end"`; the button adjusts inline padding from
-`has-data-[icon=…]` — never add manual padding or sizing classes to
-icons inside components.
+Sizes via `Sizable`: `xsmall`, `small` (32px, app default), default,
+`large`. Icon-only buttons always carry an accessible name and a
+tooltip when meaning is unclear. A lone or top-right action is
+**not** automatically primary.
 
-### Color-role recipes
+### Menus instead of hover toolbars
 
-- **Surface:** `card` on `background`; `popover` for floating layers; `sidebar` beside `background`.
-- **Muted text/details:** `muted-foreground` on `background`/`card`.
-- **Quiet fills:** `muted`/`secondary`/`accent` for hover, selected rows, chips; `-foreground` pairs carry the text.
-- **Focus:** `border-ring` + `ring-ring/50`; invalid: `border-destructive` + `ring-destructive/20`.
-- **Sidebar:** `sidebar` background, `sidebar-foreground` text, `sidebar-accent` hover/active (menuAccent `subtle`), `sidebar-border` hairlines, `sidebar-primary` for the brand/active mark.
+Primary/frequent actions stay visible as labeled buttons.
+Secondary region actions go behind a visible `DropdownMenu`
+trigger; object-scoped commands (rename, duplicate, remove) use
+`ContextMenu` — never as the only path, and never as a row of
+hover-only icon buttons. Menus own keyboard navigation, dismissal,
+separators, and focus restoration; don't rebuild them.
 
-## Icons
+### Tables & data-heavy views
 
-`iconLibrary: tabler` — `@tabler/icons-react`, passed as objects
-(`icon={CheckIcon}`), never string lookups or manual `size-*` on
-icons inside components (components size them: button icons are
-16px at default size, 14px at `sm`, 12px at `xs`).
+Use `Table` for consistent-field comparison, lists for scanning,
+trees for real hierarchy. Keep headers and row identity stable,
+align comparable values (tabular numerals), distinguish
+focus/hover/active/selection, preserve selection by domain identity
+across filtering/reordering, and virtualize large collections
+without changing keyboard semantics. Empty states explain the next
+action.
 
-## Accessibility baseline
+## Interaction states & pointer
 
-- Focus visible everywhere: `ring-3 ring-ring/50` + `border-ring` on interactive elements; invalid state switches both to destructive.
-- Every control named (visible label or `aria-label`); dialogs/sheets require titles (`sr-only` when hidden).
-- Pointer cursor on buttons and `[role="button"]` (preset `--pointer`), except disabled.
-- Semantic tokens in both themes — verify contrast in light **and** dark; never ship a `dark:`-only color fix.
+Every control designs for: rest, hover, pressed, open, focus-visible,
+selected/checked, disabled, loading, error. Selection shows on the
+item's own surface (fill/weight) — never a leading-edge bar. Button
+labels name the action **and** object (`Delete “Roadmap”?` +
+`Delete`); confirmation dialogs are one compact decision: title =
+decision, body = only new consequence/recovery info, actions =
+`Cancel` + result verb. Destructive irreversible work uses
+`AlertDialog`; reversible work prefers undo.
+
+Pointer: default arrow cursor for buttons/menus/tabs; pointing hand
+only for links to external resources. Internal navigation is a
+Button/tab/sidebar row — never link-styled text. Hover never
+reveals the only copy of an essential action. Keyboard: GPUI focus
+system + `Action`/`KeyBinding` for commands; focus returns to the
+trigger after overlays dismiss; Escape dismisses the topmost layer.
+
+## Icons & assets
+
+One icon family per product surface: the GPUI Kit asset catalog
+(`gpui-kit-assets`, Lucide), rendered through `Icon`/`IconName`.
+Enable the **full** catalog (`AllAssets`) — the default `Assets`
+bundle lacks glyphs and renders blanks. Custom assets are served
+by composing an `AssetSource` that delegates to `AllAssets` and
+adds app files by path (this app: `AppAssets` in `app/src/main.rs`,
+serving `brand/*` from `app/assets/brand/`).
+
+Raw `svg().path(...)` elements only paint when a text color is set
+— always apply `.text_color(...)`. Monochrome glyphs (brand mark,
+wordmark) render in the theme foreground with transparent
+backgrounds; multi-color artwork (the app-icon tile) goes through
+`img()` so its colors survive. The exe icon (`favicon.ico`) is
+embedded at build time by `app/build.rs`.
+
+## Language
+
+English only for now: the shell locks `Lang::En`, Settings has no
+language option, and all copy goes through keys in
+`app/src/i18n_catalog.rs` (the Indonesian table is dormant).
+Interface copy rules: sentence case; nouns for destinations, verbs
+for commands; shortest accurate wording; context carries context
+(no “Management”/“Settings” suffixes inside Settings); button
+labels are 1–2 words naming the result (`Save`, `Delete`,
+`Discard changes`); no trailing periods on labels/buttons;
+complete sentences in explanatory/error text end with a period.
+
+## Accessibility & testing
+
+Built on AccessKit: roles, names, states, and actions come from the
+interaction layer — name every control, keep focus visible, and
+never encode state by color alone. Verify with headless UI
+integration tests (`#[gpui_kit::test]`, test-support feature):
+real pointer/keyboard/focus/layout behavior without a display.
+Check alignment at representative window sizes and zoom levels;
+a one-pixel spine drift is a defect, fixed at its structural owner
+(shared token/inset), not with pixel patches.
+
+## Page rebuild state
+
+Pages are rebuilt one at a time from scratch on this system. The
+current shell renders chrome (inset sidebar + header) with
+placeholder pages; each page's state, handlers, and service wiring
+land together with that page. Service-layer workflows in
+`crates/host` are unaffected and reused as pages return.
 
 ## Do's and Don'ts
 
 Do:
 
-- Consume semantic tokens (`bg-primary`, `text-muted-foreground`, `border-border`) in both themes.
-- Use `size-*` when width = height, `truncate` for ellipsis, `gap-*` for stacks.
-- Compose with existing components and built-in variants before custom markup.
-- Keep the chart ramp zinc-only (chart-1…5), identical in both themes.
+- Read colors, radii, and spacing from `cx.theme()` semantic roles.
+- Start from the task: primary work gets the space; chrome stays subordinate.
+- Use `Size` tiers and rem helpers so density and zoom scale together.
+- Keep one icon family; name icon-only buttons and tooltip the unclear ones.
+- Show selection, focus, loading, and errors as distinct, persistent states.
 
 Don't:
 
-- Don't use raw palette classes (`bg-zinc-500`) or manual `dark:` color overrides.
-- Don't add `space-x-*`/`space-y-*`, manual `z-index` on overlays, or sizing classes on icons inside components.
-- Don't hand-roll menus, dialogs, badges, separators, skeletons, or empty states that the preset ships.
-- Don't decode or edit preset codes by hand — resolve/apply with the CLI (`preset decode`, `preset resolve`, `apply`, `init --preset`).
-
-## Applying this preset
-
-```bash
-# New project
-npx shadcn@latest init --preset bcivVvIe --base ui-sdk --template vite --pointer
-
-# Existing project (keeps the project's base)
-npx shadcn@latest apply bcivVvIe            # full preset
-npx shadcn@latest apply bcivVvIe --only theme,font
-
-# Inspect
-npx shadcn@latest preset decode bcivVvIe
-npx shadcn@latest preset resolve --json
-```
+- Don't embed raw hex/rgb/hsla outside theme definitions, or invent per-element radii/heights.
+- Don't hand-roll menus, popovers, tables, or scrolling that Kit components own.
+- Don't reveal essential actions only on hover, or style commands as links.
+- Don't nest cards in cards, double padding, or shadow every surface.
+- Don't encode meaning by color alone, or ship a screen verified in one theme only.
