@@ -1,11 +1,8 @@
-//! Data shapes that cross the IPC boundary (no `i64`/`u64`: specta would
-//! export them as `bigint`).
+//! Data shapes shared between the host and shells.
 
 use serde::{Deserialize, Serialize};
-use specta::Type;
-
 /// What a column holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ColumnKindDto {
     /// `prefix-` (when the prefix is not empty) and `length` random
@@ -25,7 +22,7 @@ pub enum ColumnKindDto {
 }
 
 /// A column to create.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ColumnInput {
     pub name: String,
@@ -33,7 +30,7 @@ pub struct ColumnInput {
 }
 
 /// The columns at dialog open and each submitted column's original index.
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditColumnsInput {
     pub before: Vec<ColumnInput>,
@@ -41,7 +38,7 @@ pub struct EditColumnsInput {
 }
 
 /// A stored column.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ColumnDto {
     pub name: String,
@@ -49,7 +46,7 @@ pub struct ColumnDto {
 }
 
 /// Where a wristband's data came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DataSourceDto {
     Imported,
@@ -57,7 +54,7 @@ pub enum DataSourceDto {
 }
 
 /// A wristband's data: its columns, row count and lock state.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataDto {
     pub wristband_id: String,
@@ -73,7 +70,7 @@ pub struct DataDto {
 }
 
 /// One row: its number (from 1) and a cell per column.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RowDto {
     pub no: u32,
@@ -81,7 +78,7 @@ pub struct RowDto {
 }
 
 /// A page of rows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RowsPageDto {
     /// Every row of the wristband.
@@ -90,7 +87,7 @@ pub struct RowsPageDto {
 }
 
 /// What adding a file's rows would do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppendCheckDto {
     /// Rows the file adds.
@@ -100,7 +97,7 @@ pub struct AppendCheckDto {
 }
 
 /// A data file as the import dialog shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TablePreviewDto {
     /// Names from the header row when `has_header`, otherwise "Column A",
@@ -119,7 +116,7 @@ pub struct TablePreviewDto {
 }
 
 /// Where an issued UID came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CodeSourceDto {
     Generated,
@@ -128,7 +125,7 @@ pub enum CodeSourceDto {
 }
 
 /// Whether an issued UID is still on a wristband's data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CodeStatusDto {
     Active,
@@ -137,7 +134,7 @@ pub enum CodeStatusDto {
 }
 
 /// A UID in the registry of codes issued on this PC.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedCodeDto {
     pub code: String,
@@ -160,7 +157,7 @@ pub struct CodeSearch {
 }
 
 /// How many UIDs the registry holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeTotalsDto {
     pub active: u32,

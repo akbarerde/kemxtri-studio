@@ -10,7 +10,7 @@ use crate::error::CommandError;
 use crate::state::AppState;
 
 /// The numbers behind the dashboard cards and chart.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardOverview {
     /// Projects with no wristbands, or with at least one not yet exported.
@@ -27,7 +27,7 @@ pub struct DashboardOverview {
 }
 
 /// Export totals for one calendar day.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyExports {
     /// `YYYY-MM-DD`, local time.

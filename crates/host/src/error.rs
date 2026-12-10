@@ -1,4 +1,4 @@
-//! Errors returned to the frontend over IPC.
+//! Errors returned to shells.
 //!
 //! The shape mirrors the old shared server error (`{ kind, message, text }`
 //! plus `field` for input errors) so the frontend's handling is unchanged:
@@ -21,7 +21,7 @@ use crate::db::DbError;
 
 /// A command failure, serialized as `{ kind, message, text }` plus `field`
 /// for input errors.
-#[derive(Debug, thiserror::Error, Serialize, Clone, PartialEq, specta::Type)]
+#[derive(Debug, thiserror::Error, Serialize, Clone, PartialEq)]
 #[serde(tag = "kind")]
 pub enum CommandError {
     /// Storage failed.
@@ -58,7 +58,7 @@ pub enum CommandError {
 }
 
 /// A [`Message`] for the UI: a catalog key and the values of its slots.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MessageDto {
     pub key: String,
     pub params: BTreeMap<String, ParamDto>,
@@ -66,7 +66,7 @@ pub struct MessageDto {
 
 /// One slot's value: shown as is, a number for the UI's locale, or another
 /// message translated in turn.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ParamDto {
     Text(String),

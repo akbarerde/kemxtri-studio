@@ -1,18 +1,16 @@
 //! Data shapes that cross the IPC boundary and are stored as JSON.
 
-use serde::{Deserialize, Serialize};
-use specta::Type;
-
 use crate::domain::{Align, Color, Element, Font, Kind, Panel, QrCaption, SecurityCut, TextFit};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FontDto {
     GeistMonoBold,
     GeistBold,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AlignDto {
     Left,
@@ -59,7 +57,7 @@ impl From<Align> for AlignDto {
 }
 
 /// What an element shows. QR codes are square.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ElementKindDto {
     #[serde(rename_all = "camelCase")]
@@ -77,7 +75,7 @@ pub enum ElementKindDto {
 }
 
 /// How text and its background are fitted. Older layouts omit this mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TextFitDto {
     Content,
@@ -85,7 +83,7 @@ pub enum TextFitDto {
 }
 
 /// Caption positions, dimensions and point size per millimetre of QR symbol width.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QrCaptionDto {
     pub x: f64,
@@ -98,7 +96,7 @@ pub struct QrCaptionDto {
 }
 
 /// CMYK percentages, 0 to 100.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ColorDto {
     pub c: f64,
     pub m: f64,
@@ -108,7 +106,7 @@ pub struct ColorDto {
 
 /// A background behind an element, relative to its box's top-left in
 /// the element's own (rotated) frame.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelDto {
     /// Hidden panels keep their dimensions for when they are shown again.
@@ -126,7 +124,7 @@ pub struct PanelDto {
 /// One canvas element. `x_mm`, `y_mm` is the unrotated box's top-left on
 /// the wristband (mm, y down); `rotation_deg` is counter-clockwise about
 /// the box centre.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementDto {
     pub id: String,
@@ -147,7 +145,7 @@ pub struct ElementDto {
 }
 
 /// A wristband's canvas layout.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayoutDto {
     pub wristband_id: String,
@@ -158,7 +156,7 @@ pub struct LayoutDto {
 }
 
 /// The wristband's security cut, for the presets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CutDto {
     Left,

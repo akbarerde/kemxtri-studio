@@ -1,10 +1,8 @@
 //! Data shapes that cross the IPC boundary.
 
 use serde::{Deserialize, Serialize};
-use specta::Type;
-
 /// What an artwork file is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArtworkKindDto {
     Pdf,
@@ -13,7 +11,7 @@ pub enum ArtworkKindDto {
 }
 
 /// How the artwork goes on the 225 × 20 mm wristband.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArtworkFitDto {
     /// Already 225 × 20 mm (an image: those proportions within 1%).
@@ -25,7 +23,7 @@ pub enum ArtworkFitDto {
 }
 
 /// A file before it is imported, for choosing its fit.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtworkFileDto {
     /// Base name of the file, for display.
@@ -42,7 +40,7 @@ pub struct ArtworkFileDto {
 }
 
 /// The artwork imported for one wristband.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtworkDto {
     pub wristband_id: String,

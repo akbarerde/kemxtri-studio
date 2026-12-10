@@ -18,7 +18,7 @@ use crate::state::AppState;
 const SEARCH_LIMIT: u32 = 50;
 
 /// A run with its names.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryRunDto {
     pub id: String,
@@ -35,7 +35,7 @@ pub struct HistoryRunDto {
 }
 
 /// An issued code with its names.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeMatchDto {
     pub code: String,
@@ -52,7 +52,7 @@ pub struct CodeMatchDto {
 }
 
 /// Codes found by a search.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeSearchDto {
     pub matches: Vec<CodeMatchDto>,

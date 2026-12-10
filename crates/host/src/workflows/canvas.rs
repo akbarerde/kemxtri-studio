@@ -31,7 +31,7 @@ const LISTED_ROWS: usize = 5;
 const TEXT_WIDTH_TOLERANCE_MM: f64 = 1e-4;
 
 /// A QR panel, a rotated sequential number or centred static text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PresetDto {
     QrPanel,
@@ -40,7 +40,7 @@ pub enum PresetDto {
 }
 
 /// An element's outline for the editor.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementShapeDto {
     /// SVG path data in element-local mm (y down); empty when the value
@@ -55,7 +55,7 @@ pub struct ElementShapeDto {
 }
 
 /// A row or sheet rendered with its canvas elements.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordPreviewDto {
     pub image: PreviewImage,
@@ -64,7 +64,7 @@ pub struct RecordPreviewDto {
 }
 
 /// What a preflight issue is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PreflightKindDto {
     MissingColumn,
@@ -83,7 +83,7 @@ const KINDS: [PreflightKindDto; 5] = [
 ];
 
 /// Rows of one element with one kind of problem.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreflightIssueDto {
     /// The element's number, from 1.
@@ -493,7 +493,7 @@ fn text_problem(value: &str, font: FontFace, size_pt: f64, limit: f64) -> Option
 }
 
 /// The space a column needs at 1 pt in the selected font.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextMetricsDto {
     /// The widest value's advance width at 1 pt, in mm.

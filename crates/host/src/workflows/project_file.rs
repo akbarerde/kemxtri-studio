@@ -40,7 +40,7 @@ fn detach(conn: &Connection, alias: &str) {
 }
 
 /// A written project file.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFileDto {
     pub path: String,
@@ -48,7 +48,7 @@ pub struct ProjectFileDto {
 }
 
 /// What a project file holds, read before importing it.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFileSummaryDto {
     pub project_id: String,
@@ -65,7 +65,7 @@ pub struct ProjectFileSummaryDto {
 }
 
 /// The result of an import.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedProjectDto {
     pub project_id: String,

@@ -62,7 +62,7 @@ struct Manifest {
 }
 
 /// A backup file.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupFileDto {
     pub path: String,
@@ -75,7 +75,7 @@ pub struct BackupFileDto {
 }
 
 /// Where the data and its backups live, and the newest backup.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupInfoDto {
     pub data_dir: String,
@@ -87,7 +87,7 @@ pub struct BackupInfoDto {
 }
 
 /// What a backup holds, read before restoring it.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupSummaryDto {
     /// When the backup was made (Unix ms).

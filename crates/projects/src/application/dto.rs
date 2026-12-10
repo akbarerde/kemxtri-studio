@@ -1,14 +1,11 @@
-//! Data shapes that cross the IPC boundary.
+//! Data shapes shared between the host and shells.
 //!
-//! No `i64`/`u64` here: specta exports those as `bigint`. Timestamps are
-//! Unix milliseconds as `f64`, counts are `u32`, ids are lowercase
-//! hyphenated UUID strings.
+//! Timestamps are Unix milliseconds as `f64`, counts are `u32`, ids are
+//! lowercase hyphenated UUID strings.
 
 use serde::{Deserialize, Serialize};
-use specta::Type;
-
 /// Editable fields of a project.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectInput {
     pub name: String,
@@ -16,7 +13,7 @@ pub struct ProjectInput {
 }
 
 /// A project with its wristband count.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDto {
     pub id: String,
@@ -28,7 +25,7 @@ pub struct ProjectDto {
 }
 
 /// Which end of the artwork carries the security-cut closure tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SecurityCutDto {
     Left,
@@ -36,7 +33,7 @@ pub enum SecurityCutDto {
 }
 
 /// Where a wristband is in the production flow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WristbandStatusDto {
     InProgress,
@@ -45,7 +42,7 @@ pub enum WristbandStatusDto {
 }
 
 /// Editable settings of a wristband.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WristbandInput {
     pub name: String,
@@ -57,7 +54,7 @@ pub struct WristbandInput {
 }
 
 /// A wristband with the name of its project.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WristbandDto {
     pub id: String,
@@ -76,7 +73,7 @@ pub struct WristbandDto {
 }
 
 /// Project counts for the dashboard.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectsOverview {
     /// Projects with no wristbands, or with at least one not yet exported.

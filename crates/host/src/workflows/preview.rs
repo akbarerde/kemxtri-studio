@@ -24,7 +24,7 @@ const MAX_WIDTH_PX: u32 = 4000;
 pub(crate) type ArtworkFile = (ArtworkKindDto, ArtworkFitDto, Vec<u8>);
 
 /// A rendered preview. The PNG travels as base64 across the IPC boundary.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewImage {
     pub png_base64: String,

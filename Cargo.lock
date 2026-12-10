@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "Inflector"
-version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3"
-
-[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4312,7 +4306,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "sha2 0.10.9",
- "specta",
  "thiserror 2.0.21",
 ]
 
@@ -4329,7 +4322,6 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
- "specta",
  "tempfile",
  "thiserror 2.0.21",
  "zip 9.8.2",
@@ -4360,7 +4352,6 @@ dependencies = [
  "kemxtri-kernel",
  "rusqlite",
  "serde",
- "specta",
  "thiserror 2.0.21",
 ]
 
@@ -4400,7 +4391,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "specta",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -4431,7 +4421,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "specta",
  "thiserror 2.0.21",
 ]
 
@@ -4463,7 +4452,6 @@ dependencies = [
  "kemxtri-kernel",
  "rusqlite",
  "serde",
- "specta",
  "thiserror 2.0.21",
 ]
 
@@ -7362,28 +7350,6 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "specta"
-version = "2.0.0-rc.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fa60a95f1bed059a9e9b1f4052dfa8fee47813c429223c8590b338f719ac12e"
-dependencies = [
- "rustc_version",
- "specta-macros",
-]
-
-[[package]]
-name = "specta-macros"
-version = "2.0.0-rc.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eeb2926ce0ef69a996fb8ad805c39936d47b6f02b327eca79cb207645ac8686"
-dependencies = [
- "Inflector",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]

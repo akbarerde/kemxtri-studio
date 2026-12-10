@@ -1,11 +1,9 @@
 //! Data shapes that cross the IPC boundary.
 
 use serde::{Deserialize, Serialize};
-use specta::Type;
-
 /// Which rows a run printed: all of them, the ones added since, or printed
 /// sheets again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScopeDto {
     All,
@@ -35,7 +33,7 @@ pub struct RunInput {
 }
 
 /// A recorded run.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunDto {
     pub id: String,

@@ -33,7 +33,7 @@ use crate::workflows::{status, stock};
 const PAGE: u32 = 1000;
 
 /// Rows added since the latest run, and where their sheets start.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewRowsDto {
     pub first_row: u32,
@@ -42,7 +42,7 @@ pub struct NewRowsDto {
 }
 
 /// What Generate would do for a wristband.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratePlanDto {
     pub row_count: u32,
@@ -62,7 +62,7 @@ pub struct GeneratePlanDto {
 }
 
 /// Sheets "PAGE. first" to "PAGE. last" (both included).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetRangeDto {
     pub first: u32,
@@ -70,7 +70,7 @@ pub struct SheetRangeDto {
 }
 
 /// Sent after each sheet.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateProgressDto {
     pub sheets_done: u32,
@@ -78,7 +78,7 @@ pub struct GenerateProgressDto {
 }
 
 /// What a finished run wrote.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateResultDto {
     pub pdf_path: String,
