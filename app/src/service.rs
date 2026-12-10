@@ -1,3 +1,5 @@
+#![allow(dead_code)] // page workflows are reattached as pages are rebuilt gradually
+
 use std::path::Path;
 use std::sync::Arc;
 

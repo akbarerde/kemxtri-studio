@@ -152,18 +152,7 @@ fn main() {
                     ..Default::default()
                 },
                 cx,
-                move |window, cx| {
-                    cx.new(|cx| {
-                        shell::Shell::new(
-                            window,
-                            cx,
-                            service.clone(),
-                            fonts.clone(),
-                            settings,
-                            settings_path.clone(),
-                        )
-                    })
-                },
+                move |window, cx| cx.new(|cx| shell::Shell::new(window, cx, service.clone())),
             )
             .detach_and_log_err(cx);
         });

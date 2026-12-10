@@ -1,3 +1,5 @@
+#![allow(dead_code)] // formatting helpers serve the pages being rebuilt gradually
+
 use std::collections::HashMap;
 use std::sync::LazyLock;
 

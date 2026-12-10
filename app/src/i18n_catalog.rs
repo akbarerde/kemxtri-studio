@@ -3108,6 +3108,7 @@ pub static EN: &[(&str, &str, &str)] = &[
     ("gpui.exports.historyTitle", "History", ""),
     ("gpui.table.date", "Date", ""),
     ("gpui.table.run", "Run", ""),
+    ("gpui.shell.rebuilding", "This page will be rebuilt.", ""),
     (
         "gpui.help.subtitle",
         "From artwork to printed sheet — entirely offline.",
@@ -6296,6 +6297,11 @@ pub static ID: &[(&str, &str, &str)] = &[
     ("gpui.exports.historyTitle", "Riwayat", ""),
     ("gpui.table.date", "Tanggal", ""),
     ("gpui.table.run", "Run", ""),
+    (
+        "gpui.shell.rebuilding",
+        "Halaman ini akan dibangun ulang.",
+        "",
+    ),
     (
         "gpui.help.subtitle",
         "Dari artwork hingga lembar cetak — sepenuhnya offline.",
