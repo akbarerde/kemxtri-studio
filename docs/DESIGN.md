@@ -137,6 +137,12 @@ One stable shell for the whole app:
   `min_w_0()`/`min_h_0()` so children can shrink); the window never
   scrolls as a whole. Scrollbars sit on the scrolling region's edge.
 - **Window:** minimum 1024×680, opens centered at 1440×900.
+- **Custom title bar:** the Kit `TitleBar` at its default 34px,
+  gradient surface, and bottom hairline; a small KEMXTRI wordmark
+  (16px tall, tinted `foreground`) sits 12px from the start edge,
+  and the Kit window controls stay flush at the end. Hovering the
+  bar shows a pointer cursor. The bar owns dragging, double-click
+  maximize, and Windows snap-layout hit testing.
 - Narrowing behavior: preserve the primary task, give panes
   documented minima, collapse secondary labels/inspectors, and move
   low-frequency actions into menus — never hide an action without
@@ -258,10 +264,11 @@ a one-pixel spine drift is a defect, fixed at its structural owner
 ## Page rebuild state
 
 Pages are rebuilt one at a time from scratch on this system. The
-current shell is intentionally blank — an empty window with no
-chrome yet; each step adds its own layout, state, handlers, and
-service wiring. Service-layer workflows in `crates/host` are
-unaffected and reused as pages return.
+current shell carries its permanent window chrome — the Kit title
+bar — above an intentionally empty work area. Each step adds
+its own layout, state, handlers, and service wiring. Service-layer
+workflows in `crates/host` are unaffected and reused as pages
+return.
 
 ## Do's and Don'ts
 

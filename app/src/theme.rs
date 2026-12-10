@@ -80,7 +80,7 @@ pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
             theme.popover = c(0x27272a);
             theme.popover_foreground = c(0xfafafa);
             theme.danger = c(0xf87171);
-            theme.danger_foreground = c(0xf87171);
+            theme.danger_foreground = c(0x18181b);
             theme.danger_hover = c(0xfca5a5);
             theme.danger_active = c(0xf87171);
             theme.link = c(0xe4e4e7);
@@ -133,7 +133,7 @@ pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
             theme.popover = c(0xffffff);
             theme.popover_foreground = c(0x18181b);
             theme.danger = c(0xdc2626);
-            theme.danger_foreground = c(0xdc2626);
+            theme.danger_foreground = c(0xffffff);
             theme.danger_hover = c(0xb91c1c);
             theme.danger_active = c(0x991b1b);
             theme.link = c(0x27272a);

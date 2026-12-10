@@ -1,12 +1,20 @@
-//! GPUI shell — intentionally empty starting point.
+//! GPUI shell — Kit window chrome around the work area.
 //!
-//! The window renders nothing yet. Chrome (sidebar/header) and pages
-//! are added one step at a time from scratch; state and handlers for
-//! an element land together with it.
+//! The Kit `TitleBar` keeps its default 34px look: a small KEMXTRI
+//! wordmark on the start edge and the Kit window controls on the end
+//! (drag, double-click, and Windows snap-layout hit testing are owned
+//! by `TitleBar`). The work area below stays empty until the first
+//! page lands.
 
-use gpui_kit::{Context, IntoElement, Render, Styled as _, Window, div};
+use gpui_kit::component::{ActiveTheme as _, TitleBar};
+use gpui_kit::{
+    Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Window, div, px, svg,
+};
 
 use crate::service::Service;
+
+/// The brand asset's 3027.006:512 aspect at 16px tall.
+const BRAND_SIZE: (Pixels, Pixels) = (px(95.), px(16.));
 
 #[allow(dead_code)] // wired in by the first page that needs data
 pub struct Shell {
@@ -20,8 +28,24 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full()
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .child(
+                TitleBar::new().cursor_pointer().child(
+                    div().flex().items_center().h_full().child(
+                        svg()
+                            .path("brand/logo.svg")
+                            .w(BRAND_SIZE.0)
+                            .h(BRAND_SIZE.1)
+                            .text_color(cx.theme().foreground),
+                    ),
+                ),
+            )
+            .child(div().flex_1().min_h_0().overflow_hidden())
     }
 }
 
@@ -68,7 +92,7 @@ mod tests {
                             Default::default(),
                             gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
                         ))),
-                        ..Default::default()
+                        ..gpui_kit::component::TitleBar::window_options()
                     },
                     cx,
                     |window, cx| cx.new(|cx| Shell::new(window, cx, service)),

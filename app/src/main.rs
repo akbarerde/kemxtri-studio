@@ -149,7 +149,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(window_bounds),
                     window_min_size: Some(size(px(1024.), px(680.))),
-                    ..Default::default()
+                    ..gpui_kit::component::TitleBar::window_options()
                 },
                 cx,
                 move |window, cx| cx.new(|cx| shell::Shell::new(window, cx, service.clone())),
