@@ -42,10 +42,11 @@ cargo test --workspace --locked -j 1
 
 ### Live preview
 
-`cargo run` builds and opens the app once. For auto-rebuild + restart on every save, use an external watcher when wanted:
+`cargo run` builds and opens the app once. For auto-rebuild + restart on every save, use `cargo hot` — a user-level Cargo alias (`~/.cargo/config.toml`, `hot = "watch -x run"`) that needs `cargo-watch` installed once:
 
 ```bash
-cargo watch -x run          # requires: cargo install cargo-watch
+cargo install cargo-watch   # once
+cargo hot                   # build, open the app, reload on every save
 ```
 
 The GPUI `hot-reload` feature is enabled for `dx serve --hot-patch`, but Dioxus CLI 0.7.11 currently fails to build this workspace on Windows (`Missing rustc capture`, then a link error through its rustc wrapper).
