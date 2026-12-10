@@ -1,5 +1,5 @@
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, SharedString, px, rgba};
+use gpui_kit::{App, Hsla, SharedString, px, rgb};
 
 /// Font families resolved from the registered bundled faces.
 #[derive(Clone)]
@@ -35,7 +35,7 @@ impl Fonts {
 /// Applies the KEMXTRI zinc design tokens (docs/DESIGN.md) to the global theme.
 pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
     fn c(hex: u32) -> Hsla {
-        rgba(hex).into()
+        rgb(hex).into()
     }
     Theme::update(cx, |theme| {
         theme.font_family = fonts.sans.clone();

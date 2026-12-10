@@ -4281,6 +4281,13 @@ mod tests {
         };
 
         cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::theme::apply(cx, &fonts, false);
+            let theme = gpui_kit::component::Theme::global(cx);
+            assert_eq!(theme.background, gpui_kit::rgb(0xffffff).into());
+            assert_eq!(theme.foreground, gpui_kit::rgb(0x18181b).into());
+            assert_eq!(theme.primary, gpui_kit::rgb(0x27272a).into());
+        });
         let settings_path_inner = settings_path.clone();
         let (handle, shell) = cx
             .update(move |cx| {
