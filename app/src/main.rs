@@ -23,8 +23,8 @@ const BRAND_FILES: [&str; 5] = [
     "brand/mark.svg",
 ];
 
-impl gpui_kit::AssetSource for AppAssets {
-    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+impl gpui::AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         match path {
             "brand/favicon.ico" => Ok(Some(Cow::Borrowed(
                 include_bytes!("../assets/brand/favicon.ico").as_slice(),
@@ -45,7 +45,7 @@ impl gpui_kit::AssetSource for AppAssets {
         }
     }
 
-    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut names = gpui_kit::assets::AllAssets.list(path)?;
         for brand in BRAND_FILES {
             if brand.starts_with(path) && !names.contains(&SharedString::from(brand)) {

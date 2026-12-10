@@ -19,6 +19,8 @@ embed-resource = "3"
 [dependencies]
 base64.workspace = true
 gpui-kit.workspace = true
+# Same pinned GPUI snapshot gpui-kit re-exports; enables `dx serve --hot-patch` live preview.
+gpui = { version = "=0.3.16", package = "gpui-pre", features = ["hot-reload"] }
 kemxtri-artwork.workspace = true
 kemxtri-dataset.workspace = true
 kemxtri-export.workspace = true

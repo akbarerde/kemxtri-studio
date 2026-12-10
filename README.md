@@ -40,6 +40,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked -j 1
 ```
 
+### Live preview
+
+GPUI hot reload is enabled (`hot-reload` feature). Install the Dioxus CLI once, then run instead of `cargo run`:
+
+```bash
+dx serve --hot-patch
+```
+
+Edits patch the running app in place (state preserved); structural changes may still restart the app. Without `dx`, `cargo watch -x run` rebuilds and restarts on every change.
+
 UI copy lives in `app/src/i18n_catalog.rs` (English only for now). Brand assets live in `app/assets/brand/`; `favicon.ico` is embedded into the exe at build time.
 
 ## Security & license
