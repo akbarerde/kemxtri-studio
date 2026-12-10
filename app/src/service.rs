@@ -17,8 +17,11 @@ use kemxtri_host::workflows::generate::{
     GeneratePlanDto, GenerateProgressDto, GenerateResultDto, SheetRangeDto,
 };
 use kemxtri_host::workflows::history::{self, CodeSearchDto, HistoryRunDto};
+use kemxtri_host::workflows::project_file::{
+    ImportedProjectDto, ProjectFileDto, ProjectFileSummaryDto,
+};
 use kemxtri_host::workflows::{
-    artwork, backup, canvas, cascade, dataset, generate, preview, wristband,
+    artwork, backup, canvas, cascade, dataset, generate, preview, project_file, wristband,
 };
 use kemxtri_kernel::clock::SystemClock;
 use kemxtri_merge::{ElementDto, LayoutDto};
@@ -63,6 +66,31 @@ impl Service {
     pub fn list_wristbands(&self, project_id: &str) -> Result<Vec<WristbandDto>, CommandError> {
         let conn = self.state.lock_db()?;
         Ok(Projects::new(&conn, &SystemClock).list_wristbands(Some(project_id))?)
+    }
+
+    pub fn all_wristbands(&self) -> Result<Vec<WristbandDto>, CommandError> {
+        let conn = self.state.lock_db()?;
+        Ok(Projects::new(&conn, &SystemClock).list_wristbands(None)?)
+    }
+
+    pub fn inspect_project(&self, path: &str) -> Result<ProjectFileSummaryDto, CommandError> {
+        project_file::inspect(&self.state, Path::new(path))
+    }
+
+    pub fn import_project(
+        &self,
+        path: &str,
+        replace: bool,
+    ) -> Result<ImportedProjectDto, CommandError> {
+        project_file::import(&self.state, Path::new(path), replace)
+    }
+
+    pub fn export_project(
+        &self,
+        project_id: &str,
+        path: &str,
+    ) -> Result<ProjectFileDto, CommandError> {
+        project_file::export(&self.state, project_id, Path::new(path))
     }
 
     pub fn get_wristband(&self, id: &str) -> Result<WristbandDto, CommandError> {

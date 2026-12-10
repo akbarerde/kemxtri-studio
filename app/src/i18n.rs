@@ -224,6 +224,24 @@ fn local_date(ms: f64) -> Option<time::OffsetDateTime> {
     Some(t.to_offset(kemxtri_host::startup::local_now().offset()))
 }
 
+/// Short month name for a 1-based month in `lang`.
+pub fn month_short(lang: Lang, month: u8) -> &'static str {
+    let months = if lang == Lang::Id {
+        &MONTHS_ID
+    } else {
+        &MONTHS_EN
+    };
+    months[(month.saturating_sub(1) as usize).min(11)]
+}
+
+/// A day and short month for chart axes: `24 Nov` in both locales.
+pub fn day_month(ms: f64, lang: Lang) -> String {
+    match local_date(ms) {
+        Some(t) => format!("{} {}", t.day(), month_short(lang, u8::from(t.month()))),
+        None => "—".into(),
+    }
+}
+
 /// A date and time: `24 Nov 2026, 09:05` (en) or `24 Nov 2026, 09.05` (id).
 pub fn date_time(ms: Option<f64>, lang: Lang) -> String {
     match ms.and_then(local_date) {

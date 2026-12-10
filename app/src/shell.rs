@@ -1,6 +1,9 @@
+use gpui_kit::assets::IconName as AssetsIcon;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::chart::AreaChart;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::sidebar::{
@@ -14,7 +17,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, FontWeight, Image, ImageFormat, InteractiveElement as _,
     IntoElement, MouseButton, ObjectFit, ParentElement as _, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
-    div, img, px,
+    div, img, linear_color_stop, linear_gradient, px,
 };
 use kemxtri_artwork::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, ArtworkKindDto};
 use kemxtri_dataset::{
@@ -29,11 +32,12 @@ use kemxtri_host::workflows::generate::{
     GeneratePlanDto, GenerateProgressDto, GenerateResultDto, SheetRangeDto,
 };
 use kemxtri_host::workflows::history::{CodeMatchDto, HistoryRunDto};
+use kemxtri_host::workflows::project_file::ProjectFileSummaryDto;
 use kemxtri_merge::{ElementKindDto, LayoutDto};
 use kemxtri_projects::{
     ProjectDto, SecurityCutDto, WristbandDto, WristbandInput, WristbandStatusDto,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -145,8 +149,16 @@ pub struct Shell {
     lang: Lang,
     settings_path: PathBuf,
     sidebar_collapsed: bool,
-    header_search: Entity<InputState>,
-    _header_sub: Subscription,
+    dash_wristbands: Vec<WristbandDto>,
+    dash_history: Vec<HistoryRunDto>,
+    chart_range: usize,
+    dash_scope_tab: usize,
+    dash_page: usize,
+    selected_runs: HashSet<String>,
+    pending_import: Option<(String, ProjectFileSummaryDto)>,
+    project_query: Entity<InputState>,
+    _project_query_sub: Subscription,
+    exports_scope_tab: usize,
     app_info: Option<AppInfo>,
     wb_tab: WbTab,
     wristband: Option<WristbandDto>,
@@ -234,19 +246,15 @@ impl Shell {
                 &[],
             ))
         });
-        let header_search = cx.new(|cx| {
+        let project_query = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::translate(
                 settings.lang,
-                "registry.search",
+                "gpui.projects.searchPlaceholder",
                 &[],
             ))
         });
-        let header_sub = cx.subscribe(&header_search, |this, state, event, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                let query = state.read(cx).value().to_string();
-                this.open_search(query, cx);
-            }
-        });
+        let project_query_sub =
+            cx.subscribe(&project_query, |_, _, _: &InputEvent, cx| cx.notify());
         let ov_name = cx.new(|cx| InputState::new(window, cx));
         let ov_description = cx.new(|cx| InputState::new(window, cx));
         let ov_category = cx.new(|cx| InputState::new(window, cx));
@@ -281,8 +289,16 @@ impl Shell {
             lang: settings.lang,
             settings_path,
             sidebar_collapsed: false,
-            header_search,
-            _header_sub: header_sub,
+            dash_wristbands: Vec::new(),
+            dash_history: Vec::new(),
+            chart_range: 0,
+            dash_scope_tab: 0,
+            dash_page: 0,
+            selected_runs: HashSet::new(),
+            pending_import: None,
+            project_query,
+            _project_query_sub: project_query_sub,
+            exports_scope_tab: 0,
             app_info,
             wb_tab: WbTab::Overview,
             wristband: None,
@@ -537,21 +553,50 @@ impl Shell {
         cx.notify();
     }
 
+    fn open_project(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        match self.service.list_wristbands(&id) {
+            Ok(wristbands) => self.wristbands = wristbands,
+            Err(error) => self.set_error(&error),
+        }
+        self.open(Page::ProjectDetail { id, name }, cx);
+    }
+
     fn open(&mut self, page: Page, cx: &mut Context<Self>) {
         self.error = None;
         match &page {
-            Page::Dashboard => match self.service.dashboard() {
-                Ok(overview) => self.dashboard = Some(overview),
-                Err(error) => self.set_error(&error),
-            },
+            Page::Dashboard => {
+                match self.service.dashboard() {
+                    Ok(overview) => self.dashboard = Some(overview),
+                    Err(error) => self.set_error(&error),
+                }
+                if let Ok(wristbands) = self.service.all_wristbands() {
+                    self.dash_wristbands = wristbands;
+                }
+                if let Ok(history) = self.service.export_history() {
+                    self.dash_history = history;
+                }
+                if let Ok(totals) = self.service.code_totals() {
+                    self.code_totals = Some(totals);
+                }
+            }
             Page::Exports => match self.service.export_history() {
                 Ok(runs) => self.history = runs,
                 Err(error) => self.set_error(&error),
             },
-            Page::CodeRegistry => match self.service.code_totals() {
-                Ok(totals) => self.code_totals = Some(totals),
-                Err(error) => self.set_error(&error),
-            },
+            Page::Projects => {
+                if let Ok(wristbands) = self.service.all_wristbands() {
+                    self.dash_wristbands = wristbands;
+                }
+            }
+            Page::CodeRegistry => {
+                match self.service.code_totals() {
+                    Ok(totals) => self.code_totals = Some(totals),
+                    Err(error) => self.set_error(&error),
+                }
+                if let Ok(history) = self.service.export_history() {
+                    self.dash_history = history;
+                }
+            }
             _ => {}
         }
         self.page = page;
@@ -560,41 +605,115 @@ impl Shell {
 
     fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let mut recent = self.projects.clone();
+        recent.sort_by(|a, b| {
+            b.updated_at_ms
+                .partial_cmp(&a.updated_at_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        recent.truncate(5);
+        let current_project_id = match &self.page {
+            Page::ProjectDetail { id, .. } => Some(id.clone()),
+            Page::Wristband { project_id, .. } => Some(project_id.clone()),
+            _ => None,
+        };
         Sidebar::new("kemxtri-sidebar")
             .collapsible(true)
             .collapsed(self.sidebar_collapsed)
             .header(
                 SidebarHeader::new().child(
-                    h_flex()
-                        .items_center()
+                    v_flex()
                         .gap_2()
                         .child(
-                            div()
-                                .size_8()
-                                .rounded(cx.theme().radius)
-                                .bg(cx.theme().sidebar_primary)
-                                .text_color(cx.theme().sidebar_primary_foreground)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(Icon::new(IconName::Frame).small()),
+                            Button::new("nav-brand")
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open(Page::Dashboard, cx)),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .when(self.sidebar_collapsed, |this| {
+                                            this.child(div().flex_1())
+                                        })
+                                        .child(
+                                            div()
+                                                .size_7()
+                                                .rounded_full()
+                                                .border_2()
+                                                .border_color(cx.theme().foreground)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    div()
+                                                        .size_1()
+                                                        .rounded_full()
+                                                        .bg(cx.theme().foreground),
+                                                ),
+                                        )
+                                        .when(!self.sidebar_collapsed, |this| {
+                                            this.child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(self.t("gpui.appName")),
+                                            )
+                                            .child(div().flex_1())
+                                        }),
+                                ),
                         )
+                        .when(self.sidebar_collapsed, |this| {
+                            this.child(
+                                Button::new("quick-create-collapsed")
+                                    .primary()
+                                    .small()
+                                    .w_full()
+                                    .icon(IconName::Plus)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open(Page::Projects, cx);
+                                        this.show_new = true;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .when(!self.sidebar_collapsed, |this| {
                             this.child(
-                                v_flex()
-                                    .gap_0()
+                                h_flex()
+                                    .gap_2()
                                     .child(
-                                        div()
-                                            .font_family(self.fonts.heading.clone())
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(self.t("gpui.appName")),
+                                        Button::new("quick-create")
+                                            .primary()
+                                            .small()
+                                            .flex_1()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open(Page::Projects, cx);
+                                                this.show_new = true;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(Icon::new(IconName::Plus).small())
+                                                    .child(self.t("gpui.nav.quickCreate"))
+                                                    .child(div().flex_1())
+                                                    .child(
+                                                        Icon::new(IconName::ChevronDown).small(),
+                                                    ),
+                                            ),
                                     )
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(self.t("gpui.tagline")),
+                                        Button::new("quick-mail")
+                                            .outline()
+                                            .small()
+                                            .icon(AssetsIcon::Mail)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open(Page::Exports, cx)
+                                            })),
                                     ),
                             )
                         }),
@@ -613,7 +732,7 @@ impl Shell {
                         )
                         .child(
                             SidebarMenuItem::new(self.t("nav.projectsSection"))
-                                .icon(IconName::FolderOpen)
+                                .icon(IconName::Folder)
                                 .active(matches!(
                                     self.page,
                                     Page::Projects
@@ -626,7 +745,7 @@ impl Shell {
                         )
                         .child(
                             SidebarMenuItem::new(self.t("gpui.nav.exports"))
-                                .icon(IconName::Inbox)
+                                .icon(AssetsIcon::ChartColumn)
                                 .active(matches!(self.page, Page::Exports))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.open(Page::Exports, cx)),
@@ -634,7 +753,7 @@ impl Shell {
                         )
                         .child(
                             SidebarMenuItem::new(self.t("nav.codeRegistry"))
-                                .icon(IconName::FileText)
+                                .icon(AssetsIcon::Database)
                                 .active(matches!(self.page, Page::CodeRegistry))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.open(Page::CodeRegistry, cx)),
@@ -643,66 +762,256 @@ impl Shell {
                 ),
             )
             .child(
-                SidebarGroup::new(self.t("settings.general.title")).child(
+                SidebarGroup::new(self.t("gpui.nav.documents")).child(
                     SidebarMenu::new()
                         .child(
-                            SidebarMenuItem::new(self.t("nav.settings"))
-                                .icon(IconName::Settings)
-                                .active(matches!(self.page, Page::Settings))
+                            SidebarMenuItem::new(self.t("gpui.nav.artworkLibrary"))
+                                .icon(AssetsIcon::Database)
                                 .on_click(
-                                    cx.listener(|this, _, _, cx| this.open(Page::Settings, cx)),
+                                    cx.listener(|this, _, _, cx| this.open(Page::Projects, cx)),
                                 ),
                         )
                         .child(
-                            SidebarMenuItem::new(self.t("nav.help"))
-                                .icon(IconName::BookOpen)
-                                .active(matches!(self.page, Page::Help))
+                            SidebarMenuItem::new(self.t("gpui.nav.dataLibrary"))
+                                .icon(IconName::FileText)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open(Page::CodeRegistry, cx)),
+                                ),
+                        )
+                        .child(
+                            SidebarMenuItem::new(self.t("gpui.nav.more"))
+                                .icon(IconName::Ellipsis)
                                 .on_click(cx.listener(|this, _, _, cx| this.open(Page::Help, cx))),
                         ),
                 ),
             )
+            .when(!self.sidebar_collapsed && !recent.is_empty(), |this| {
+                this.child(SidebarGroup::new(self.t("nav.recentProjects")).child(
+                    SidebarMenu::new().children(recent.iter().map(|project| {
+                        let id = project.id.clone();
+                        let name = project.name.clone();
+                        SidebarMenuItem::new(name.clone())
+                            .icon(IconName::FolderOpen)
+                            .active(current_project_id.as_deref() == Some(id.as_str()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_project(id.clone(), name.clone(), cx)
+                            }))
+                    })),
+                ))
+            })
             .footer(
                 SidebarFooter::new().child(
-                    Button::new("nav-user")
-                        .ghost()
-                        .small()
-                        .w_full()
-                        .on_click(cx.listener(|this, _, _, cx| this.open(Page::Settings, cx)))
+                    v_flex()
+                        .gap_2()
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
+                            v_flex()
+                                .gap_1()
                                 .child(
-                                    div()
-                                        .size_7()
-                                        .rounded_full()
-                                        .bg(cx.theme().sidebar_primary)
-                                        .text_color(cx.theme().sidebar_primary_foreground)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(Icon::new(IconName::User).small()),
+                                    Button::new("nav-settings")
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .selected(matches!(self.page, Page::Settings))
+                                        .icon(IconName::Settings)
+                                        .when(!self.sidebar_collapsed, |this| {
+                                            this.label(self.t("nav.settings"))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open(Page::Settings, cx)
+                                        })),
                                 )
-                                .when(!self.sidebar_collapsed, |this| {
-                                    this.child(
-                                        v_flex()
-                                            .flex_1()
-                                            .gap_0()
-                                            .child(
-                                                div().text_sm().child(self.t("gpui.nav.operator")),
+                                .child(
+                                    Button::new("nav-help")
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .selected(matches!(self.page, Page::Help))
+                                        .icon(IconName::BookOpen)
+                                        .when(!self.sidebar_collapsed, |this| {
+                                            this.label(self.t("nav.help"))
+                                        })
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.open(Page::Help, cx)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("nav-search")
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .selected(matches!(self.page, Page::CodeRegistry))
+                                        .icon(IconName::Search)
+                                        .when(!self.sidebar_collapsed, |this| {
+                                            this.label(self.t("gpui.common.search"))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open(Page::CodeRegistry, cx)
+                                        })),
+                                ),
+                        )
+                        .child(
+                            Button::new("nav-user")
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open(Page::Settings, cx)),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .size_7()
+                                                .rounded_full()
+                                                .bg(cx.theme().sidebar_primary)
+                                                .text_color(cx.theme().sidebar_primary_foreground)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("OP"),
+                                                ),
+                                        )
+                                        .when(!self.sidebar_collapsed, |this| {
+                                            this.child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .gap_0()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .child(self.t("gpui.nav.operator")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(muted)
+                                                            .child(self.t("gpui.nav.localDb")),
+                                                    ),
                                             )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(self.t("gpui.nav.localWorkspace")),
-                                            ),
-                                    )
-                                    .child(Icon::new(IconName::ChevronsUpDown).small())
-                                }),
+                                            .child(Icon::new(AssetsIcon::EllipsisVertical).small())
+                                        }),
+                                ),
                         ),
                 ),
             )
+    }
+
+    fn choose_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title(self.t("gpui.import.button"))
+            .add_filter(self.t("gpui.import.filter"), &["kemxtri"])
+            .pick_file()
+        {
+            let path = path.to_string_lossy().into_owned();
+            match self.service.inspect_project(&path) {
+                Ok(summary) => {
+                    self.pending_import = Some((path, summary));
+                    self.error = None;
+                }
+                Err(error) => self.set_error(&error),
+            }
+        }
+        cx.notify();
+    }
+
+    fn import_banner(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((path, summary)) = &self.pending_import else {
+            return div().into_any_element();
+        };
+        let path = path.clone();
+        let (border, muted, radius) = (
+            cx.theme().border,
+            cx.theme().muted_foreground,
+            cx.theme().radius_lg,
+        );
+        let date = crate::i18n::date_time(Some(summary.created_at_ms), self.lang);
+        let existing_name = summary
+            .existing_name
+            .clone()
+            .unwrap_or_else(|| summary.name.clone());
+        let import_path = path.clone();
+        let replace = summary.exists;
+        let project_id = summary.project_id.clone();
+        let project_name = summary.name.clone();
+        v_flex()
+            .gap_2()
+            .p_4()
+            .rounded(radius)
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().secondary)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.t("gpui.import.confirm")),
+            )
+            .child(div().text_sm().text_color(muted).child(self.tp(
+                "gpui.import.summary",
+                &[
+                    ("name", P::S(&summary.name)),
+                    ("count", P::N(summary.wristbands as f64)),
+                    ("date", P::S(&date)),
+                ],
+            )))
+            .when(summary.exists, |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(self.tp("gpui.import.exists", &[("name", P::S(&existing_name))])),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("import-cancel")
+                            .ghost()
+                            .small()
+                            .label(self.t("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pending_import = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("import-confirm")
+                            .primary()
+                            .small()
+                            .label(self.t("gpui.import.confirm"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match this.service.import_project(&import_path, replace) {
+                                    Ok(imported) => {
+                                        let shared = imported.shared_codes;
+                                        this.pending_import = None;
+                                        this.reload();
+                                        this.open_project(
+                                            project_id.clone(),
+                                            project_name.clone(),
+                                            cx,
+                                        );
+                                        if shared > 0 {
+                                            this.error = Some(this.tp(
+                                                "gpui.import.sharedCodes",
+                                                &[("count", P::N(shared as f64))],
+                                            ));
+                                        }
+                                    }
+                                    Err(error) => this.set_error(&error),
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -749,6 +1058,14 @@ impl Shell {
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (border, background) = (cx.theme().border, cx.theme().background);
+        let export_project = match &self.page {
+            Page::Wristband {
+                project_id,
+                project_name,
+                ..
+            } => Some((project_id.clone(), project_name.clone())),
+            _ => None,
+        };
         h_flex()
             .h_12()
             .px_4()
@@ -765,93 +1082,270 @@ impl Shell {
                         cx.notify();
                     })),
             )
+            .child(div().w(px(1.)).h_4().bg(border))
             .child(self.breadcrumb(cx))
             .child(div().flex_1())
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w_64()
-                            .child(Input::new(&self.header_search).id("header-search")),
-                    )
-                    .child(
-                        Button::new("header-search-btn")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Search)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let query = this.header_search.read(cx).value().to_string();
-                                this.open_search(query, cx)
-                            })),
-                    ),
-            )
-            .child(
-                Button::new("header-user")
-                    .ghost()
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.open(Page::Settings, cx)))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .size_7()
-                                    .rounded_full()
-                                    .bg(cx.theme().primary)
-                                    .text_color(cx.theme().primary_foreground)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(Icon::new(IconName::User).small()),
-                            )
-                            .child(div().text_sm().child(self.t("gpui.nav.operator")))
-                            .child(Icon::new(IconName::ChevronDown).small()),
-                    ),
-            )
+            .when(export_project.is_some(), |this| {
+                let (project_id, project_name) = export_project.clone().unwrap();
+                this.child(
+                    Button::new("header-export")
+                        .outline()
+                        .small()
+                        .label(self.t("gpui.project.export"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title(this.t("gpui.project.export"))
+                                .add_filter(this.t("gpui.import.filter"), &["kemxtri"])
+                                .set_file_name(format!("{project_name}.kemxtri"))
+                                .save_file()
+                            {
+                                let path = path.to_string_lossy().into_owned();
+                                match this.service.export_project(&project_id, &path) {
+                                    Ok(_) => this.error = None,
+                                    Err(error) => this.set_error(&error),
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(export_project.is_none(), |this| {
+                this.child(
+                    Button::new("header-import")
+                        .outline()
+                        .small()
+                        .label(self.t("gpui.import.button"))
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_import(cx))),
+                )
+            })
     }
 
     fn page_heading(&self, title: impl Into<String>) -> impl IntoElement {
         div()
-            .font_family(self.fonts.heading.clone())
-            .text_xl()
+            .text_2xl()
             .font_weight(FontWeight::SEMIBOLD)
             .child(title.into())
     }
 
+    fn page_subtitle(&self, key: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(self.t(key))
+    }
+
     fn dashboard_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, muted, danger, radius) = (
+        let (border, muted, danger, radius, radius_lg, background, primary) = (
             cx.theme().border,
             cx.theme().muted_foreground,
             cx.theme().danger_foreground,
             cx.theme().radius,
+            cx.theme().radius_lg,
+            cx.theme().background,
+            cx.theme().primary,
         );
         let error = self.error.clone();
         let overview = self.dashboard.clone();
-        let stats: Vec<(String, u32)> = overview
+        let empty = overview.is_none() && error.is_none();
+        let now_ms = kemxtri_host::startup::local_now().unix_timestamp_nanos() as f64 / 1_000_000.0;
+        let day_ms = 86_400_000.0;
+        let by_date: HashMap<String, (u32, u32)> = overview
             .as_ref()
             .map(|o| {
-                vec![
-                    (self.t("gpui.dashboard.activeProjects"), o.active_projects),
-                    (
-                        self.t("gpui.dashboard.wristbandsInProgress"),
-                        o.wristbands_in_progress,
-                    ),
-                    (self.t("gpui.dashboard.codesIssued"), o.codes_issued),
-                    (
-                        self.t("gpui.dashboard.sheets30Days"),
-                        o.sheets_exported_last_30_days,
-                    ),
-                ]
+                o.exports_per_day
+                    .iter()
+                    .map(|d| (d.date.clone(), (d.sheets, d.wristbands)))
+                    .collect()
             })
             .unwrap_or_default();
-        let days = overview
-            .as_ref()
-            .map(|o| o.exports_per_day.clone())
-            .unwrap_or_default();
-        let empty = overview.is_none() && error.is_none();
+        let range_total = |days: u32, offset: u32| -> (u32, u32) {
+            (0..days)
+                .map(|i| {
+                    by_date
+                        .get(&fmt_date(now_ms - (offset + i) as f64 * day_ms))
+                        .copied()
+                        .unwrap_or_default()
+                })
+                .fold((0, 0), |acc, day| (acc.0 + day.0, acc.1 + day.1))
+        };
+        let (_sheets30, wrist30) = range_total(30, 0);
+        let (sheets_prev30, wrist_prev30) = range_total(30, 30);
+        let pct_of = |current: u32, previous: u32| -> Option<i32> {
+            if previous == 0 {
+                None
+            } else {
+                Some(((current as f64 - previous as f64) * 100.0 / previous as f64).round() as i32)
+            }
+        };
+        let sheets_pct = pct_of(
+            overview
+                .as_ref()
+                .map(|o| o.sheets_exported_last_30_days)
+                .unwrap_or(0),
+            sheets_prev30,
+        );
+        let wrist_pct = pct_of(wrist30, wrist_prev30);
+        let created_6m = self
+            .projects
+            .iter()
+            .filter(|p| p.created_at_ms >= now_ms - 180.0 * day_ms)
+            .count();
+        let trend_line = |pct: Option<i32>| -> String {
+            match pct {
+                Some(p) if p > 0 => {
+                    self.tp("gpui.dashboard.upThisPeriod", &[("pct", P::N(p as f64))])
+                }
+                Some(p) if p < 0 => self.tp(
+                    "gpui.dashboard.downThisPeriod",
+                    &[("pct", P::N((-p) as f64))],
+                ),
+                _ => self.t("gpui.dashboard.trendingUp"),
+            }
+        };
+        let wrist_trend = trend_line(wrist_pct);
+        let sheets_trend = trend_line(sheets_pct);
+        let badge_text = |pct: Option<i32>| -> Option<(bool, String)> {
+            pct.map(|p| {
+                (
+                    p >= 0,
+                    if p >= 0 {
+                        format!("+{p}%")
+                    } else {
+                        format!("{p}%")
+                    },
+                )
+            })
+        };
+        let chart_days: u32 = match self.chart_range {
+            0 => 90,
+            1 => 30,
+            _ => 7,
+        };
+        let mut points: Vec<(String, f64, f64)> = Vec::new();
+        for i in (0..chart_days).rev() {
+            let at = now_ms - i as f64 * day_ms;
+            let (sheets, wristbands) = by_date.get(&fmt_date(at)).copied().unwrap_or_default();
+            points.push((
+                crate::i18n::day_month(at, self.lang),
+                wristbands as f64,
+                (wristbands + sheets) as f64,
+            ));
+        }
+        let mut runs = self.dash_history.clone();
+        runs.sort_by(|a, b| {
+            b.generated_at_ms
+                .partial_cmp(&a.generated_at_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let scope_counts = [
+            runs.len(),
+            runs.iter()
+                .filter(|r| matches!(r.scope, ScopeDto::NewRows))
+                .count(),
+            runs.iter()
+                .filter(|r| matches!(r.scope, ScopeDto::Reprint))
+                .count(),
+        ];
+        let filtered: Vec<HistoryRunDto> = runs
+            .iter()
+            .filter(|r| match self.dash_scope_tab {
+                1 => matches!(r.scope, ScopeDto::NewRows),
+                2 => matches!(r.scope, ScopeDto::Reprint),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let page_count = filtered.len().div_ceil(10).max(1);
+        let page = self.dash_page.min(page_count - 1);
+        let page_runs: Vec<HistoryRunDto> =
+            filtered.iter().skip(page * 10).take(10).cloned().collect();
+        let selected_count = filtered
+            .iter()
+            .filter(|r| self.selected_runs.contains(&r.id))
+            .count();
+        let all_page_selected =
+            !page_runs.is_empty() && page_runs.iter().all(|r| self.selected_runs.contains(&r.id));
+        let some_page_selected = page_runs.iter().any(|r| self.selected_runs.contains(&r.id));
+        let section_card = |label: String,
+                            value: String,
+                            badge: Option<(bool, String)>,
+                            foot_top: String,
+                            foot_bottom: String,
+                            up: bool|
+         -> gpui_kit::AnyElement {
+            v_flex()
+                .flex_1()
+                .gap_2()
+                .p_5()
+                .rounded(radius_lg)
+                .border_1()
+                .border_color(border)
+                .shadow_xs()
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(primary.opacity(0.05), 0.),
+                    linear_color_stop(primary.opacity(0.), 1.),
+                ))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_sm().text_color(muted).child(label))
+                        .when(badge.is_some(), |this| {
+                            let (badge_up, badge_label) = badge.clone().unwrap();
+                            this.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(border)
+                                    .child(
+                                        Icon::new(if badge_up {
+                                            AssetsIcon::TrendingUp
+                                        } else {
+                                            AssetsIcon::TrendingDown
+                                        })
+                                        .xsmall(),
+                                    )
+                                    .child(div().text_xs().child(badge_label)),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(value),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(foot_top),
+                                )
+                                .child(
+                                    Icon::new(if up {
+                                        AssetsIcon::TrendingUp
+                                    } else {
+                                        AssetsIcon::TrendingDown
+                                    })
+                                    .small(),
+                                ),
+                        )
+                        .child(div().text_sm().text_color(muted).child(foot_bottom)),
+                )
+                .into_any_element()
+        };
 
         v_flex()
             .flex_1()
@@ -860,7 +1354,7 @@ impl Shell {
             .overflow_y_scroll()
             .p_6()
             .gap_4()
-            .child(self.page_heading(self.t("nav.dashboard")))
+            .child(self.import_banner(cx))
             .when(error.is_some(), |this| {
                 this.child(
                     div()
@@ -879,70 +1373,575 @@ impl Shell {
             })
             .child(
                 h_flex()
-                    .gap_3()
-                    .children(stats.into_iter().map(|(label, value)| {
-                        v_flex()
-                            .flex_1()
-                            .p_4()
+                    .gap_4()
+                    .child(section_card(
+                        self.t("gpui.dashboard.activeProjects"),
+                        crate::i18n::count_format(
+                            self.lang,
+                            overview
+                                .as_ref()
+                                .map(|o| o.active_projects as f64)
+                                .unwrap_or(0.),
+                        ),
+                        None,
+                        self.tp(
+                            "gpui.dashboard.createdLast6m",
+                            &[("count", P::N(created_6m as f64))],
+                        ),
+                        self.t("dashboard.projectsNote"),
+                        true,
+                    ))
+                    .child(section_card(
+                        self.t("dashboard.wristbands"),
+                        crate::i18n::count_format(self.lang, wrist30 as f64),
+                        badge_text(wrist_pct),
+                        wrist_trend,
+                        self.t("dashboard.sheetsNote"),
+                        wrist_pct.is_none_or(|p| p >= 0),
+                    ))
+                    .child(section_card(
+                        self.t("gpui.dashboard.sheets30Days"),
+                        crate::i18n::count_format(
+                            self.lang,
+                            overview
+                                .as_ref()
+                                .map(|o| o.sheets_exported_last_30_days as f64)
+                                .unwrap_or(0.),
+                        ),
+                        badge_text(sheets_pct),
+                        sheets_trend,
+                        self.tp(
+                            "gpui.dashboard.sheetsPrev30",
+                            &[("count", P::N(sheets_prev30 as f64))],
+                        ),
+                        sheets_pct.is_none_or(|p| p >= 0),
+                    ))
+                    .child(section_card(
+                        self.t("gpui.dashboard.codeRegistry"),
+                        crate::i18n::count_format(
+                            self.lang,
+                            overview
+                                .as_ref()
+                                .map(|o| o.codes_issued as f64)
+                                .unwrap_or(0.),
+                        ),
+                        None,
+                        self.t("gpui.dashboard.codesAllTime"),
+                        match self.code_totals {
+                            Some(t) => self.tp(
+                                "gpui.registry.totals",
+                                &[
+                                    ("active", P::N(t.active as f64)),
+                                    ("retired", P::N(t.retired as f64)),
+                                ],
+                            ),
+                            None => self.t("gpui.dashboard.codesIssued"),
+                        },
+                        true,
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_4()
+                    .p_5()
+                    .rounded(radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(self.t("gpui.dashboard.chartTitle")),
+                                    )
+                                    .child(div().text_sm().text_color(muted).child(self.tp(
+                                        "gpui.dashboard.chartSubtitle",
+                                        &[(
+                                            "range",
+                                            P::S(&self.t(match self.chart_range {
+                                                0 => "dashboard.chart.last90",
+                                                1 => "dashboard.chart.last30",
+                                                _ => "dashboard.chart.last7",
+                                            })),
+                                        )],
+                                    ))),
+                            )
+                            .child(
+                                h_flex()
+                                    .rounded(radius)
+                                    .border_1()
+                                    .border_color(border)
+                                    .overflow_hidden()
+                                    .children(
+                                        [
+                                            (0usize, "dashboard.chart.last90", "dash-range-90"),
+                                            (1, "dashboard.chart.last30", "dash-range-30"),
+                                            (2, "dashboard.chart.last7", "dash-range-7"),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(index, key, id)| {
+                                                Button::new(id)
+                                                    .ghost()
+                                                    .small()
+                                                    .selected(self.chart_range == index)
+                                                    .label(self.t(key))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.chart_range = index;
+                                                        cx.notify();
+                                                    }))
+                                            },
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div().h_64().child(
+                            AreaChart::new(points)
+                                .id("dashboard-chart")
+                                .x(|point: &(String, f64, f64)| point.0.clone())
+                                .y(|point: &(String, f64, f64)| point.2)
+                                .stroke(cx.theme().chart_2)
+                                .fill(cx.theme().chart_1.opacity(0.7))
+                                .name(self.t("dashboard.sheets"))
+                                .natural()
+                                .y(|point: &(String, f64, f64)| point.1)
+                                .stroke(cx.theme().chart_5)
+                                .fill(linear_gradient(
+                                    180.,
+                                    linear_color_stop(primary.opacity(0.9), 0.),
+                                    linear_color_stop(primary.opacity(0.35), 1.),
+                                ))
+                                .name(self.t("gpui.dashboard.chartTitle"))
+                                .natural()
+                                .x_tick_count(6)
+                                .grid_dashed(true)
+                                .y_axis(false),
+                        ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_flex()
                             .gap_1()
-                            .rounded(radius)
-                            .border_1()
+                            .p_1()
+                            .rounded(radius_lg)
+                            .bg(cx.theme().secondary)
+                            .children(
+                                [
+                                    (0usize, "gpui.dashboard.allRuns"),
+                                    (1, "history.scope.newRows"),
+                                    (2, "history.scope.reprint"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(tab, (index, key))| {
+                                    let label = self.t(key);
+                                    let count = scope_counts[tab];
+                                    Button::new(format!("dash-scope-tab-{index}"))
+                                        .small()
+                                        .selected(self.dash_scope_tab == index)
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(div().child(label))
+                                                .when(index > 0, |this| {
+                                                    this.child(
+                                                        div().text_xs().text_color(muted).child(
+                                                            crate::i18n::count_format(
+                                                                self.lang,
+                                                                count as f64,
+                                                            ),
+                                                        ),
+                                                    )
+                                                }),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.dash_scope_tab = index;
+                                            this.dash_page = 0;
+                                            cx.notify();
+                                        }))
+                                }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("dash-customize").outline().small().child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(Icon::new(AssetsIcon::Columns3).small())
+                                        .child(self.t("table.customizeColumns"))
+                                        .child(Icon::new(IconName::ChevronDown).small()),
+                                ),
+                            )
+                            .child(
+                                Button::new("dash-new-project")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label(self.t("projects.newTitle"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open(Page::Projects, cx);
+                                        this.show_new = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .rounded(radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .bg(cx.theme().secondary)
+                            .border_b_1()
+                            .border_color(border)
+                            .child(div().w_6())
+                            .child(div().w_6().flex().justify_center().child({
+                                let page_ids: Vec<String> =
+                                    page_runs.iter().map(|r| r.id.clone()).collect();
+                                let weak = cx.weak_entity();
+                                Checkbox::new("run-select-all")
+                                    .checked(all_page_selected)
+                                    .indeterminate(some_page_selected && !all_page_selected)
+                                    .accessibility_label(self.t("table.selectAll"))
+                                    .on_click(move |checked, _, app| {
+                                        let checked = *checked;
+                                        let ids = page_ids.clone();
+                                        weak.update(app, |this, cx| {
+                                            for id in ids {
+                                                if checked {
+                                                    this.selected_runs.insert(id);
+                                                } else {
+                                                    this.selected_runs.remove(&id);
+                                                }
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    })
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(self.t("gpui.table.project")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(144.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(self.t("gpui.common.scope")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(144.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(self.t("common.status")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(112.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_right()
+                                    .child(self.t("dashboard.wristbands")),
+                            )
+                            .child(
+                                div()
+                                    .w_20()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_right()
+                                    .child(self.t("dashboard.sheets")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(112.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(self.t("gpui.table.reviewer")),
+                            )
+                            .child(div().w_6()),
+                    )
+                    .when(page_runs.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .p_4()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(self.t("gpui.dashboard.noExports90")),
+                        )
+                    })
+                    .children(page_runs.iter().map(|run| {
+                        let scope_label = match run.scope {
+                            ScopeDto::All => self.t("history.scope.all"),
+                            ScopeDto::NewRows => self.t("history.scope.newRows"),
+                            ScopeDto::Reprint => self.t("history.scope.reprint"),
+                        };
+                        let is_reprint = matches!(run.scope, ScopeDto::Reprint);
+                        let status_label = if is_reprint {
+                            self.t("history.scope.reprint")
+                        } else {
+                            self.t("gpui.dashboard.completed")
+                        };
+                        let weak = cx.weak_entity();
+                        let run_id = run.id.clone();
+                        let checked = self.selected_runs.contains(&run.id);
+                        h_flex()
+                            .id(SharedString::from(run.id.clone()))
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
                             .border_color(border)
                             .child(
                                 div()
-                                    .font_family(self.fonts.mono.clone())
-                                    .text_xl()
-                                    .child(crate::i18n::count_format(self.lang, value as f64)),
+                                    .w_6()
+                                    .flex()
+                                    .justify_center()
+                                    .text_color(muted)
+                                    .child(Icon::new(AssetsIcon::GripVertical).small()),
                             )
-                            .child(div().text_sm().text_color(muted).child(label))
+                            .child(
+                                div().w_6().flex().justify_center().child(
+                                    Checkbox::new(format!("run-select-{}", run.id))
+                                        .checked(checked)
+                                        .accessibility_label(self.t("table.selectRow"))
+                                        .on_click(move |checked, _, app| {
+                                            let checked = *checked;
+                                            let id = run_id.clone();
+                                            weak.update(app, |this, cx| {
+                                                if checked {
+                                                    this.selected_runs.insert(id);
+                                                } else {
+                                                    this.selected_runs.remove(&id);
+                                                }
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        }),
+                                ),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(run.project_name.clone()),
+                                    )
+                                    .child(div().text_xs().text_color(muted).child(format!(
+                                        "{} · {}",
+                                        run.wristband_name,
+                                        crate::i18n::date_time(
+                                            Some(run.generated_at_ms),
+                                            self.lang
+                                        )
+                                    ))),
+                            )
+                            .child(
+                                div().w(px(144.)).child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(border)
+                                        .child(div().text_xs().child(scope_label)),
+                                ),
+                            )
+                            .child(
+                                div().w(px(144.)).child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(border)
+                                        .child(
+                                            Icon::new(if is_reprint {
+                                                AssetsIcon::LoaderCircle
+                                            } else {
+                                                AssetsIcon::CircleCheck
+                                            })
+                                            .xsmall(),
+                                        )
+                                        .child(div().text_xs().child(status_label)),
+                                ),
+                            )
+                            .child(div().w(px(112.)).text_sm().text_right().child(
+                                crate::i18n::count_format(
+                                    self.lang,
+                                    (run.last_row - run.first_row + 1) as f64,
+                                ),
+                            ))
+                            .child(div().w_20().text_sm().text_right().child(
+                                crate::i18n::count_format(
+                                    self.lang,
+                                    (run.last_sheet - run.first_sheet + 1) as f64,
+                                ),
+                            ))
+                            .child(
+                                div()
+                                    .w(px(112.))
+                                    .text_sm()
+                                    .child(self.t("gpui.nav.operator")),
+                            )
+                            .child(
+                                div()
+                                    .w_6()
+                                    .flex()
+                                    .justify_center()
+                                    .text_color(muted)
+                                    .child(Icon::new(AssetsIcon::EllipsisVertical).small()),
+                            )
                     })),
             )
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("gpui.dashboard.exportsPerDay")),
-            )
-            .when(days.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(self.t("gpui.dashboard.noExports90")),
-                )
-            })
-            .child(v_flex().gap_1().children(days.into_iter().map(|day| {
                 h_flex()
-                    .id(SharedString::from(day.date.clone()))
-                    .gap_4()
                     .items_center()
-                    .child(
-                        div()
-                            .font_family(self.fonts.mono.clone())
-                            .text_sm()
-                            .w_32()
-                            .child(day.date),
-                    )
-                    .child(div().text_sm().child(format!(
-                        "{} {}",
-                        crate::i18n::count_format(self.lang, day.sheets as f64),
-                        self.t("dashboard.sheets")
-                    )))
+                    .justify_between()
                     .child(div().text_sm().text_color(muted).child(self.tp(
-                        "gpui.projects.wristbandCount",
-                        &[("count", P::N(day.wristbands as f64))],
+                        "table.selected",
+                        &[
+                            ("selected", P::N(selected_count as f64)),
+                            ("total", P::N(filtered.len() as f64)),
+                        ],
                     )))
-            })))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().child(self.t("table.rowsPerPage")))
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(radius)
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_sm()
+                                    .child(crate::i18n::count_format(self.lang, 10.)),
+                            )
+                            .child(div().text_sm().child(self.tp(
+                                "table.page",
+                                &[
+                                    ("page", P::N((page + 1) as f64)),
+                                    ("pages", P::N(page_count as f64)),
+                                ],
+                            )))
+                            .child(
+                                Button::new("dash-page-first")
+                                    .ghost()
+                                    .small()
+                                    .icon(AssetsIcon::ChevronsLeft)
+                                    .disabled(page == 0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dash_page = 0;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("dash-page-prev")
+                                    .ghost()
+                                    .small()
+                                    .icon(AssetsIcon::ChevronLeft)
+                                    .disabled(page == 0)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dash_page = page.saturating_sub(1);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("dash-page-next")
+                                    .ghost()
+                                    .small()
+                                    .icon(AssetsIcon::ChevronRight)
+                                    .disabled(page + 1 >= page_count)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dash_page = (page + 1).min(page_count - 1);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("dash-page-last")
+                                    .ghost()
+                                    .small()
+                                    .icon(AssetsIcon::ChevronsRight)
+                                    .disabled(page + 1 >= page_count)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dash_page = page_count - 1;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
     }
 
     fn exports_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, muted, danger, radius) = (
+        let (border, muted, danger, radius, radius_lg, background, primary, primary_fg) = (
             cx.theme().border,
             cx.theme().muted_foreground,
             cx.theme().danger_foreground,
             cx.theme().radius,
+            cx.theme().radius_lg,
+            cx.theme().background,
+            cx.theme().primary,
+            cx.theme().primary_foreground,
         );
         let error = self.error.clone();
-        let empty = self.history.is_empty() && error.is_none();
+        let mut runs = self.history.clone();
+        runs.sort_by(|a, b| {
+            b.generated_at_ms
+                .partial_cmp(&a.generated_at_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let filtered: Vec<(usize, HistoryRunDto)> = runs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| match self.exports_scope_tab {
+                1 => matches!(r.scope, ScopeDto::NewRows),
+                2 => matches!(r.scope, ScopeDto::Reprint),
+                _ => true,
+            })
+            .map(|(i, r)| (i, r.clone()))
+            .collect();
+        let empty = filtered.is_empty() && error.is_none();
+        let total_runs = runs.len();
 
         v_flex()
             .flex_1()
@@ -952,6 +1951,27 @@ impl Shell {
             .p_6()
             .gap_4()
             .child(self.page_heading(self.t("gpui.nav.exports")))
+            .child(self.page_subtitle("history.description", cx))
+            .child(
+                h_flex().gap_2().children(
+                    [
+                        (0usize, "gpui.dashboard.allRuns"),
+                        (1, "history.scope.newRows"),
+                        (2, "history.scope.reprint"),
+                    ]
+                    .into_iter()
+                    .map(|(index, key)| {
+                        Button::new(format!("exports-tab-{index}"))
+                            .small()
+                            .selected(self.exports_scope_tab == index)
+                            .label(self.t(key))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.exports_scope_tab = index;
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            )
             .when(error.is_some(), |this| {
                 this.child(
                     div()
@@ -968,54 +1988,153 @@ impl Shell {
                         .child(self.t("gpui.history.noExports")),
                 )
             })
-            .child(v_flex().gap_2().children(self.history.iter().map(|run| {
-                h_flex()
-                    .id(SharedString::from(run.id.clone()))
-                    .items_center()
+            .child(
+                v_flex()
                     .gap_3()
-                    .p_3()
-                    .rounded(radius)
+                    .p_5()
+                    .rounded(radius_lg)
                     .border_1()
                     .border_color(border)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_0()
-                            .child(run.wristband_name.clone())
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(run.project_name.clone()),
-                            ),
-                    )
-                    .child(div().text_sm().text_color(muted).child(format!(
-                        "{} {}–{}",
-                        self.t("dashboard.sheets"),
-                        crate::i18n::count_format(self.lang, run.first_sheet as f64),
-                        crate::i18n::count_format(self.lang, run.last_sheet as f64)
-                    )))
-                    .child(div().text_sm().text_color(muted).child({
-                        let scope = match &run.scope {
-                            ScopeDto::All => self.t("history.scope.all"),
-                            ScopeDto::NewRows => self.t("history.scope.newRows"),
-                            ScopeDto::Reprint => self.t("history.scope.reprint"),
-                        };
-                        format!(
-                            "{scope} · {} {}–{}",
-                            self.t("history.rows"),
-                            crate::i18n::count_format(self.lang, run.first_row as f64),
-                            crate::i18n::count_format(self.lang, run.last_row as f64)
-                        )
-                    }))
+                    .bg(background)
                     .child(
                         div()
-                            .font_family(self.fonts.mono.clone())
-                            .text_sm()
-                            .text_color(muted)
-                            .child(crate::i18n::date_time(Some(run.generated_at_ms), self.lang)),
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("gpui.exports.historyTitle")),
                     )
-            })))
+                    .when(!empty, |this| {
+                        this.child(
+                            v_flex()
+                                .rounded(radius)
+                                .border_1()
+                                .border_color(border)
+                                .overflow_hidden()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .bg(cx.theme().secondary)
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .w(px(90.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("gpui.table.run")),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(190.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("gpui.table.date")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("gpui.table.project")),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(200.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("gpui.common.scope")),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(90.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("history.rows")),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(130.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("common.status")),
+                                        ),
+                                )
+                                .children(filtered.iter().map(|(index, run)| {
+                                    let scope_label = match run.scope {
+                                        ScopeDto::All => self.t("history.scope.all"),
+                                        ScopeDto::NewRows => self.t("history.scope.newRows"),
+                                        ScopeDto::Reprint => self.t("history.scope.reprint"),
+                                    };
+                                    let is_reprint = matches!(run.scope, ScopeDto::Reprint);
+                                    h_flex()
+                                        .id(SharedString::from(run.id.clone()))
+                                        .items_center()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .w(px(90.))
+                                                .font_family(self.fonts.mono.clone())
+                                                .text_sm()
+                                                .child(format!("R-{}", total_runs - index)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(190.))
+                                                .font_family(self.fonts.mono.clone())
+                                                .text_sm()
+                                                .child(crate::i18n::date_time(
+                                                    Some(run.generated_at_ms),
+                                                    self.lang,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_sm()
+                                                .child(run.project_name.clone()),
+                                        )
+                                        .child(div().w(px(200.)).text_sm().child(scope_label))
+                                        .child(div().w(px(90.)).text_sm().child(
+                                            crate::i18n::count_format(
+                                                self.lang,
+                                                (run.last_row - run.first_row + 1) as f64,
+                                            ),
+                                        ))
+                                        .child(
+                                            div().w(px(130.)).child(
+                                                div()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded_full()
+                                                    .when(is_reprint, |this| {
+                                                        this.bg(cx.theme().secondary)
+                                                    })
+                                                    .when(!is_reprint, |this| {
+                                                        this.bg(primary).text_color(primary_fg)
+                                                    })
+                                                    .child(div().text_xs().child(if is_reprint {
+                                                        self.t("history.scope.reprint")
+                                                    } else {
+                                                        self.t("gpui.dashboard.completed")
+                                                    })),
+                                            ),
+                                        )
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(self.t("gpui.exports.footnote")),
+            )
     }
 
     fn run_code_search(&mut self, query: &str, cx: &mut Context<Self>) {
@@ -1031,20 +2150,25 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_search(&mut self, query: String, cx: &mut Context<Self>) {
-        self.open(Page::CodeRegistry, cx);
-        self.run_code_search(&query, cx);
-    }
-
     fn codes_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, muted, danger, radius) = (
+        let (border, muted, danger, radius, radius_lg, background, primary, primary_fg) = (
             cx.theme().border,
             cx.theme().muted_foreground,
             cx.theme().danger_foreground,
             cx.theme().radius,
+            cx.theme().radius_lg,
+            cx.theme().background,
+            cx.theme().primary,
+            cx.theme().primary_foreground,
         );
         let error = self.error.clone();
         let totals = self.code_totals;
+        let projects_using = self
+            .dash_history
+            .iter()
+            .map(|r| r.project_id.as_str())
+            .collect::<HashSet<_>>()
+            .len();
         let searched = self.code_searched;
         let more = self.code_more;
         let empty = searched && self.code_results.is_empty() && error.is_none();
@@ -1057,20 +2181,46 @@ impl Shell {
             .p_6()
             .gap_4()
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
+                v_flex()
+                    .gap_1()
                     .child(self.page_heading(self.t("registry.title")))
-                    .child(div().text_sm().text_color(muted).child(match totals {
-                        Some(t) => self.tp(
-                            "gpui.registry.totals",
-                            &[
-                                ("active", P::N(t.active as f64)),
-                                ("retired", P::N(t.retired as f64)),
-                            ],
+                    .child(self.page_subtitle("registry.description", cx)),
+            )
+            .child(
+                h_flex().gap_4().children(
+                    [
+                        (
+                            self.t("registry.issued"),
+                            totals.map(|t| crate::i18n::count_format(self.lang, t.active as f64)),
                         ),
-                        None => String::new(),
-                    })),
+                        (
+                            self.t("registry.retired"),
+                            totals.map(|t| crate::i18n::count_format(self.lang, t.retired as f64)),
+                        ),
+                        (
+                            self.t("gpui.registry.projectsUsing"),
+                            Some(crate::i18n::count_format(self.lang, projects_using as f64)),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(label, value)| {
+                        v_flex()
+                            .flex_1()
+                            .gap_1()
+                            .p_5()
+                            .rounded(radius_lg)
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .child(div().text_sm().text_color(muted).child(label))
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(value.unwrap_or_else(|| "—".into())),
+                            )
+                    }),
+                ),
             )
             .child(
                 h_flex()
@@ -1079,9 +2229,8 @@ impl Shell {
                     .child(div().w_72().child(Input::new(&self.code_query)))
                     .child(
                         Button::new("code-search")
-                            .primary()
+                            .outline()
                             .small()
-                            .icon(IconName::Search)
                             .label(self.t("gpui.common.search"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let query = this.code_query.read(cx).value().to_string();
@@ -1123,52 +2272,157 @@ impl Shell {
             })
             .child(
                 v_flex()
-                    .gap_2()
-                    .children(self.code_results.iter().map(|code| {
-                        h_flex()
-                            .id(SharedString::from(code.code.clone()))
-                            .items_center()
-                            .gap_3()
-                            .p_3()
-                            .rounded(radius)
-                            .border_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .font_family(self.fonts.mono.clone())
-                                    .text_sm()
-                                    .child(code.code.clone()),
-                            )
-                            .child(div().flex_1().text_sm().text_color(muted).child(self.tp(
-                                "gpui.registry.names",
-                                &[
-                                    (
-                                        "wristband",
-                                        P::S(code.wristband_name.as_deref().unwrap_or("—")),
-                                    ),
-                                    ("project", P::S(code.project_name.as_deref().unwrap_or("—"))),
-                                ],
-                            )))
-                            .child(div().text_sm().text_color(muted).child(match code.row {
-                                Some(row) => {
-                                    self.tp("gpui.registry.rowNumber", &[("row", P::N(row as f64))])
-                                }
-                                None => String::new(),
-                            }))
-                            .child(div().text_sm().text_color(muted).child(match code.status {
-                                CodeStatusDto::Active => self.t("gpui.registry.statusActive"),
-                                CodeStatusDto::Retired => self.t("gpui.registry.statusRetired"),
-                            }))
-                    })),
+                    .gap_3()
+                    .p_5()
+                    .rounded(radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("gpui.registry.codesTitle")),
+                    )
+                    .when(!self.code_results.is_empty(), |this| {
+                        this.child(
+                            v_flex()
+                                .rounded(radius)
+                                .border_1()
+                                .border_color(border)
+                                .overflow_hidden()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .bg(cx.theme().secondary)
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child("UID"),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(300.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("gpui.table.project")),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(150.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("registry.issued")),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(self.t("common.status")),
+                                        ),
+                                )
+                                .children(self.code_results.iter().map(|code| {
+                                    let active = matches!(code.status, CodeStatusDto::Active);
+                                    let secondary = [
+                                        code.wristband_name.clone().unwrap_or_default(),
+                                        match code.row {
+                                            Some(row) => self.tp(
+                                                "gpui.registry.rowNumber",
+                                                &[("row", P::N(row as f64))],
+                                            ),
+                                            None => String::new(),
+                                        },
+                                    ]
+                                    .into_iter()
+                                    .filter(|s| !s.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join(" · ");
+                                    h_flex()
+                                        .id(SharedString::from(code.code.clone()))
+                                        .items_center()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .font_family(self.fonts.mono.clone())
+                                                .text_sm()
+                                                .child(code.code.clone()),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .w(px(300.))
+                                                .gap_0()
+                                                .child(div().text_sm().child(
+                                                    code.project_name.clone().unwrap_or_else(
+                                                        || {
+                                                            code.wristband_name
+                                                                .clone()
+                                                                .unwrap_or_else(|| "—".into())
+                                                        },
+                                                    ),
+                                                ))
+                                                .when(!secondary.is_empty(), |this| {
+                                                    this.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(muted)
+                                                            .child(secondary),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(150.))
+                                                .font_family(self.fonts.mono.clone())
+                                                .text_sm()
+                                                .child(fmt_date(code.issued_at_ms)),
+                                        )
+                                        .child(
+                                            div().w(px(120.)).child(
+                                                div()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded_full()
+                                                    .when(active, |this| {
+                                                        this.bg(primary).text_color(primary_fg)
+                                                    })
+                                                    .when(!active, |this| {
+                                                        this.bg(cx.theme().secondary)
+                                                    })
+                                                    .child(div().text_xs().child(if active {
+                                                        self.t("registry.issued")
+                                                    } else {
+                                                        self.t("registry.retired")
+                                                    })),
+                                            ),
+                                        )
+                                })),
+                        )
+                    }),
             )
     }
 
     fn settings_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, muted, danger, radius) = (
+        let (border, muted, danger, radius_lg, background) = (
             cx.theme().border,
             cx.theme().muted_foreground,
             cx.theme().danger_foreground,
-            cx.theme().radius,
+            cx.theme().radius_lg,
+            cx.theme().background,
         );
         let info = self.app_info.clone();
         let settings_error = self.error.clone();
@@ -1193,11 +2447,18 @@ impl Shell {
             .p_6()
             .gap_5()
             .child(self.page_heading(self.t("nav.settings")))
+            .child(self.page_subtitle("gpui.settings.subtitle", cx))
             .child(
                 v_flex()
-                    .gap_2()
+                    .gap_3()
+                    .p_5()
+                    .rounded(radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
                     .child(
                         div()
+                            .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.t("gpui.settings.appearance")),
                     )
@@ -1246,352 +2507,437 @@ impl Shell {
                     ),
             )
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("settings.about.title")),
-            )
-            .when(info.is_none(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(self.t("gpui.settings.aboutUnavailable")),
-                )
-            })
-            .when(info.is_some(), |this| {
-                let AppInfo {
-                    version,
-                    data_dir,
-                    schema,
-                } = info.unwrap();
-                this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .w_32()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child(self.t("settings.version")),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(self.fonts.mono.clone())
-                                        .text_sm()
-                                        .child(version),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .w_32()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child(self.t("settings.dataFolder")),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(self.fonts.mono.clone())
-                                        .text_sm()
-                                        .flex_1()
-                                        .child(data_dir),
-                                ),
-                        )
-                        .child(v_flex().gap_1().children(schema.into_iter().map(
-                            |(module, version)| {
-                                h_flex()
-                                    .gap_3()
-                                    .child(div().w_40().text_sm().text_color(muted).child(module))
-                                    .child(
-                                        div()
-                                            .font_family(self.fonts.mono.clone())
-                                            .text_sm()
-                                            .child(format!("v{version}")),
-                                    )
-                            },
-                        ))),
-                )
-            })
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("gpui.settings.backupRestore")),
-            )
-            .when(settings_error.is_some(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(danger)
-                        .child(settings_error.unwrap_or_default()),
-                )
-            })
-            .when(backup.is_none(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(self.t("gpui.settings.backupInfoUnavailable")),
-                )
-            })
-            .children(backup.iter().flat_map(|info| {
-                let latest = match &info.latest {
-                    Some(file) => format!(
-                        "{} · {}",
-                        crate::i18n::date_time(Some(file.created_at_ms), self.lang),
-                        crate::i18n::bytes(Some(file.size_bytes), self.lang)
-                    ),
-                    None => self.t("settings.noneYet"),
-                };
-                [
-                    info_row(
-                        self.t("settings.backupFolder"),
-                        info.backup_dir.clone(),
-                        muted,
-                    )
-                    .into_any_element(),
-                    info_row(self.t("gpui.settings.latestBackup"), latest, muted)
-                        .into_any_element(),
-                    info_row(
-                        self.t("settings.automatic"),
-                        self.tp(
-                            "gpui.settings.automaticKept",
-                            &[("count", P::N(info.automatic_count as f64))],
-                        ),
-                        muted,
-                    )
-                    .into_any_element(),
-                ]
-            }))
-            .child(
-                h_flex()
+                v_flex()
                     .gap_2()
-                    .items_center()
+                    .p_5()
+                    .rounded(radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
                     .child(
-                        Button::new("backup-now")
-                            .primary()
-                            .small()
-                            .label(self.t("settings.backUpNow"))
-                            .disabled(backup_busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.backup_busy {
-                                    return;
-                                }
-                                let stamp = fmt_date(
-                                    time::OffsetDateTime::now_utc().unix_timestamp_nanos() as f64
-                                        / 1_000_000.0,
-                                );
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_title(this.t("gpui.settings.backUpTitle"))
-                                    .set_file_name(format!("kemxtri-backup-{stamp}.zip"))
-                                    .save_file()
-                                {
-                                    let path = path.to_string_lossy().into_owned();
-                                    this.backup_busy = true;
-                                    this.backup_result = None;
-                                    this.error = None;
-                                    let service = this.service.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let result = cx
-                                            .background_spawn(
-                                                async move { service.backup_now(&path) },
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("settings.about.title")),
+                    )
+                    .when(info.is_none(), |this| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(self.t("gpui.settings.aboutUnavailable")),
+                        )
+                    })
+                    .when(info.is_some(), |this| {
+                        let AppInfo {
+                            version,
+                            data_dir,
+                            schema,
+                        } = info.unwrap();
+                        this.child(
+                            v_flex()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w_32()
+                                                .text_sm()
+                                                .text_color(muted)
+                                                .child(self.t("settings.version")),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(self.fonts.mono.clone())
+                                                .text_sm()
+                                                .child(version),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w_32()
+                                                .text_sm()
+                                                .text_color(muted)
+                                                .child(self.t("settings.dataFolder")),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(self.fonts.mono.clone())
+                                                .text_sm()
+                                                .flex_1()
+                                                .child(data_dir),
+                                        ),
+                                )
+                                .child(v_flex().gap_1().children(schema.into_iter().map(
+                                    |(module, version)| {
+                                        h_flex()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .w_40()
+                                                    .text_sm()
+                                                    .text_color(muted)
+                                                    .child(module),
                                             )
-                                            .await;
-                                        this.update(cx, |this, cx| {
-                                            this.backup_busy = false;
-                                            match result {
-                                                Ok(file) => {
-                                                    this.backup_result = Some(this.t1(
-                                                        "gpui.settings.backupWritten",
-                                                        "path",
-                                                        P::S(&file.path),
-                                                    ));
-                                                    this.backup_info =
-                                                        this.service.backup_info().ok();
+                                            .child(
+                                                div()
+                                                    .font_family(self.fonts.mono.clone())
+                                                    .text_sm()
+                                                    .child(format!("v{version}")),
+                                            )
+                                    },
+                                ))),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .p_5()
+                    .rounded(radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("gpui.settings.backupRestore")),
+                    )
+                    .when(settings_error.is_some(), |this| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(danger)
+                                .child(settings_error.unwrap_or_default()),
+                        )
+                    })
+                    .when(backup.is_none(), |this| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(self.t("gpui.settings.backupInfoUnavailable")),
+                        )
+                    })
+                    .children(backup.iter().flat_map(|info| {
+                        let latest = match &info.latest {
+                            Some(file) => format!(
+                                "{} · {}",
+                                crate::i18n::date_time(Some(file.created_at_ms), self.lang),
+                                crate::i18n::bytes(Some(file.size_bytes), self.lang)
+                            ),
+                            None => self.t("settings.noneYet"),
+                        };
+                        [
+                            info_row(
+                                self.t("settings.backupFolder"),
+                                info.backup_dir.clone(),
+                                muted,
+                            )
+                            .into_any_element(),
+                            info_row(self.t("gpui.settings.latestBackup"), latest, muted)
+                                .into_any_element(),
+                            info_row(
+                                self.t("settings.automatic"),
+                                self.tp(
+                                    "gpui.settings.automaticKept",
+                                    &[("count", P::N(info.automatic_count as f64))],
+                                ),
+                                muted,
+                            )
+                            .into_any_element(),
+                        ]
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Button::new("backup-now")
+                                    .primary()
+                                    .small()
+                                    .label(self.t("settings.backUpNow"))
+                                    .disabled(backup_busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.backup_busy {
+                                            return;
+                                        }
+                                        let stamp = fmt_date(
+                                            time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+                                                as f64
+                                                / 1_000_000.0,
+                                        );
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .set_title(this.t("gpui.settings.backUpTitle"))
+                                            .set_file_name(format!("kemxtri-backup-{stamp}.zip"))
+                                            .save_file()
+                                        {
+                                            let path = path.to_string_lossy().into_owned();
+                                            this.backup_busy = true;
+                                            this.backup_result = None;
+                                            this.error = None;
+                                            let service = this.service.clone();
+                                            cx.spawn(async move |this, cx| {
+                                                let result = cx
+                                                    .background_spawn(async move {
+                                                        service.backup_now(&path)
+                                                    })
+                                                    .await;
+                                                this.update(cx, |this, cx| {
+                                                    this.backup_busy = false;
+                                                    match result {
+                                                        Ok(file) => {
+                                                            this.backup_result = Some(this.t1(
+                                                                "gpui.settings.backupWritten",
+                                                                "path",
+                                                                P::S(&file.path),
+                                                            ));
+                                                            this.backup_info =
+                                                                this.service.backup_info().ok();
+                                                            this.error = None;
+                                                        }
+                                                        Err(error) => this.set_error(&error),
+                                                    }
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                            })
+                                            .detach();
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("backup-restore-choose")
+                                    .ghost()
+                                    .small()
+                                    .label(self.t("settings.restoreFrom"))
+                                    .disabled(backup_busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .set_title(this.t("gpui.settings.restore"))
+                                            .add_filter(
+                                                this.t("gpui.settings.backupFilter"),
+                                                &["zip"],
+                                            )
+                                            .pick_file()
+                                        {
+                                            let path = path.to_string_lossy().into_owned();
+                                            match this.service.inspect_backup(&path) {
+                                                Ok(summary) => {
+                                                    this.backup_path = Some(path);
+                                                    this.backup_summary = Some(summary);
+                                                    this.confirm_restore = false;
                                                     this.error = None;
                                                 }
                                                 Err(error) => this.set_error(&error),
                                             }
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                    })
-                                    .detach();
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("backup-restore-choose")
-                            .ghost()
-                            .small()
-                            .label(self.t("settings.restoreFrom"))
-                            .disabled(backup_busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_title(this.t("gpui.settings.restore"))
-                                    .add_filter(this.t("gpui.settings.backupFilter"), &["zip"])
-                                    .pick_file()
-                                {
-                                    let path = path.to_string_lossy().into_owned();
-                                    match this.service.inspect_backup(&path) {
-                                        Ok(summary) => {
-                                            this.backup_path = Some(path);
-                                            this.backup_summary = Some(summary);
-                                            this.confirm_restore = false;
-                                            this.error = None;
                                         }
-                                        Err(error) => this.set_error(&error),
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when(backup_result.is_some(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(backup_result.unwrap_or_default()),
-                )
-            })
-            .when(summary_created.is_some(), |this| {
-                this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(info_row(
-                            self.t("gpui.settings.backupMade"),
-                            summary_created.clone().unwrap_or_default(),
-                            muted,
-                        ))
-                        .child(info_row(
-                            self.t("gpui.settings.madeByVersion"),
-                            summary_version.clone().unwrap_or_default(),
-                            muted,
-                        ))
-                        .when(!confirm_restore, |this| {
-                            this.child(
-                                Button::new("backup-restore-arm")
-                                    .ghost()
-                                    .small()
-                                    .danger()
-                                    .label(self.t("gpui.settings.restoreArm"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_restore = true;
                                         cx.notify();
                                     })),
-                            )
-                        })
-                        .when(confirm_restore, |this| {
-                            this.child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div().text_sm().child(self.t("gpui.settings.restoreNote")),
-                                    )
-                                    .child(
-                                        Button::new("backup-restore-confirm")
-                                            .danger()
+                            ),
+                    )
+                    .when(backup_result.is_some(), |this| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(backup_result.unwrap_or_default()),
+                        )
+                    })
+                    .when(summary_created.is_some(), |this| {
+                        this.child(
+                            v_flex()
+                                .gap_2()
+                                .child(info_row(
+                                    self.t("gpui.settings.backupMade"),
+                                    summary_created.clone().unwrap_or_default(),
+                                    muted,
+                                ))
+                                .child(info_row(
+                                    self.t("gpui.settings.madeByVersion"),
+                                    summary_version.clone().unwrap_or_default(),
+                                    muted,
+                                ))
+                                .when(!confirm_restore, |this| {
+                                    this.child(
+                                        Button::new("backup-restore-arm")
+                                            .ghost()
                                             .small()
-                                            .label(self.t("gpui.settings.restore"))
-                                            .disabled(backup_busy)
+                                            .danger()
+                                            .label(self.t("gpui.settings.restoreArm"))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                if this.backup_busy {
-                                                    return;
-                                                }
-                                                let Some(path) = this.backup_path.clone() else {
-                                                    return;
-                                                };
-                                                this.backup_busy = true;
-                                                let service = this.service.clone();
-                                                cx.spawn(async move |this, cx| {
-                                                    let result = cx
-                                                        .background_spawn(async move {
-                                                            service.restore_backup(&path)
-                                                        })
-                                                        .await;
-                                                    this.update(cx, |this, cx| {
-                                                        this.backup_busy = false;
-                                                        match result {
-                                                            Ok(()) => {
-                                                                this.backup_summary = None;
-                                                                this.backup_path = None;
-                                                                this.confirm_restore = false;
-                                                                this.backup_info =
-                                                                    this.service.backup_info().ok();
-                                                                this.app_info =
-                                                                    this.service.app_info().ok();
-                                                                this.reload();
-                                                                this.page = Page::Projects;
-                                                                this.error = None;
-                                                                this.backup_result =
+                                                this.confirm_restore = true;
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(confirm_restore, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .child(self.t("gpui.settings.restoreNote")),
+                                            )
+                                            .child(
+                                                Button::new("backup-restore-confirm")
+                                                    .danger()
+                                                    .small()
+                                                    .label(self.t("gpui.settings.restore"))
+                                                    .disabled(backup_busy)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.backup_busy {
+                                                            return;
+                                                        }
+                                                        let Some(path) = this.backup_path.clone()
+                                                        else {
+                                                            return;
+                                                        };
+                                                        this.backup_busy = true;
+                                                        let service = this.service.clone();
+                                                        cx.spawn(async move |this, cx| {
+                                                            let result = cx
+                                                                .background_spawn(async move {
+                                                                    service.restore_backup(&path)
+                                                                })
+                                                                .await;
+                                                            this.update(cx, |this, cx| {
+                                                                this.backup_busy = false;
+                                                                match result {
+                                                                    Ok(()) => {
+                                                                        this.backup_summary = None;
+                                                                        this.backup_path = None;
+                                                                        this.confirm_restore =
+                                                                            false;
+                                                                        this.backup_info = this
+                                                                            .service
+                                                                            .backup_info()
+                                                                            .ok();
+                                                                        this.app_info = this
+                                                                            .service
+                                                                            .app_info()
+                                                                            .ok();
+                                                                        this.reload();
+                                                                        this.page = Page::Projects;
+                                                                        this.error = None;
+                                                                        this.backup_result =
                                                                     Some(this.t(
                                                                         "gpui.settings.restored",
                                                                     ));
-                                                            }
-                                                            Err(error) => this.set_error(&error),
-                                                        }
+                                                                    }
+                                                                    Err(error) => {
+                                                                        this.set_error(&error)
+                                                                    }
+                                                                }
+                                                                cx.notify();
+                                                            })
+                                                            .ok();
+                                                        })
+                                                        .detach();
                                                         cx.notify();
-                                                    })
-                                                    .ok();
-                                                })
-                                                .detach();
-                                                cx.notify();
-                                            })),
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("backup-restore-cancel")
+                                                    .ghost()
+                                                    .small()
+                                                    .label(self.t("common.cancel"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.confirm_restore = false;
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     )
-                                    .child(
-                                        Button::new("backup-restore-cancel")
-                                            .ghost()
-                                            .small()
-                                            .label(self.t("common.cancel"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.confirm_restore = false;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                        }),
-                )
-            })
-            .child(div().h_1().rounded(radius).border_1().border_color(border))
+                                }),
+                        )
+                    }),
+            )
     }
 
     fn help_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let (border, muted, radius_lg, background) = (
+            cx.theme().border,
+            cx.theme().muted_foreground,
+            cx.theme().radius_lg,
+            cx.theme().background,
+        );
+        let card = |title: String, body: String| {
+            v_flex()
+                .flex_1()
+                .gap_2()
+                .p_5()
+                .rounded(radius_lg)
+                .border_1()
+                .border_color(border)
+                .bg(background)
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(div().text_sm().text_color(muted).child(body))
+                .into_any_element()
+        };
         v_flex()
             .flex_1()
             .min_h_0()
             .id("help-scroll")
             .overflow_y_scroll()
             .p_6()
-            .gap_3()
-            .child(self.page_heading(self.t("nav.help")))
-            .child(div().text_sm().child(self.t("gpui.help.flow")))
-            .child(div().text_sm().child(self.t("gpui.help.organize")))
+            .gap_4()
             .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(self.t("gpui.help.local")),
+                v_flex()
+                    .gap_1()
+                    .child(self.page_heading(self.t("nav.help")))
+                    .child(self.page_subtitle("gpui.help.subtitle", cx)),
+            )
+            .child(card(self.t("help.flow.title"), self.t("gpui.help.flow")))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(card(
+                        self.t("dashboard.projects"),
+                        self.t("gpui.help.organize"),
+                    ))
+                    .child(card(self.t("help.data.title"), self.t("gpui.help.local"))),
             )
     }
 
     fn projects_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, muted, danger, radius) = (
+        let (border, muted, danger, radius, radius_lg, background, primary, primary_fg) = (
             cx.theme().border,
             cx.theme().muted_foreground,
             cx.theme().danger_foreground,
             cx.theme().radius,
+            cx.theme().radius_lg,
+            cx.theme().background,
+            cx.theme().primary,
+            cx.theme().primary_foreground,
         );
         let error = self.error.clone();
         let show_new = self.show_new;
-        let empty = self.projects.is_empty() && error.is_none();
+        let query = self
+            .project_query
+            .read(cx)
+            .value()
+            .to_string()
+            .to_lowercase();
+        let filtered: Vec<ProjectDto> = self
+            .projects
+            .iter()
+            .filter(|p| query.is_empty() || p.name.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        let empty = filtered.is_empty() && error.is_none();
 
         v_flex()
             .flex_1()
@@ -1605,17 +2951,15 @@ impl Shell {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .font_family(self.fonts.heading.clone())
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("dashboard.projects")),
+                        v_flex()
+                            .gap_1()
+                            .child(self.page_heading(self.t("dashboard.projects")))
+                            .child(self.page_subtitle("gpui.projects.subtitle", cx)),
                     )
                     .child(
                         Button::new("project-new")
                             .primary()
                             .small()
-                            .icon(IconName::Plus)
                             .label(self.t("projects.newTitle"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_new = true;
@@ -1623,6 +2967,21 @@ impl Shell {
                             })),
                     ),
             )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(380.))
+                            .child(Input::new(&self.project_query).id("project-search")),
+                    )
+                    .child(div().text_sm().text_color(muted).child(self.tp(
+                        "gpui.projects.count",
+                        &[("count", P::N(filtered.len() as f64))],
+                    ))),
+            )
+            .child(self.import_banner(cx))
             .when(show_new, |this| {
                 this.child(
                     h_flex()
@@ -1679,43 +3038,146 @@ impl Shell {
                         .child(self.t("gpui.projects.empty")),
                 )
             })
-            .child(
-                v_flex()
-                    .gap_2()
-                    .children(self.projects.iter().map(|project| {
-                        let id = project.id.clone();
-                        let name = project.name.clone();
-                        h_flex()
-                            .id(SharedString::from(project.id.clone()))
-                            .items_center()
-                            .gap_3()
-                            .p_3()
-                            .rounded(radius)
-                            .border_1()
-                            .border_color(border)
-                            .child(div().flex_1().child(project.name.clone()))
-                            .child(div().text_sm().text_color(muted).child(self.tp(
+            .when(!filtered.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .rounded(radius_lg)
+                        .border_1()
+                        .border_color(border)
+                        .bg(background)
+                        .overflow_hidden()
+                        .children(filtered.iter().map(|project| {
+                            let id = project.id.clone();
+                            let name = project.name.clone();
+                            let initial = name
+                                .chars()
+                                .next()
+                                .map(|c| c.to_uppercase().collect::<String>())
+                                .unwrap_or_else(|| "?".into());
+                            let material = self
+                                .dash_wristbands
+                                .iter()
+                                .find(|w| w.project_id == project.id && !w.material.is_empty())
+                                .map(|w| w.material.clone());
+                            let locked = self.dash_wristbands.iter().any(|w| {
+                                w.project_id == project.id
+                                    && matches!(w.status, WristbandStatusDto::Exported)
+                            });
+                            let updated = self.tp(
+                                "gpui.projects.updated",
+                                &[(
+                                    "date",
+                                    P::S(&crate::i18n::date_time(
+                                        Some(project.updated_at_ms),
+                                        self.lang,
+                                    )),
+                                )],
+                            );
+                            let mut meta_parts = vec![self.tp(
                                 "gpui.projects.wristbandCount",
                                 &[("count", P::N(project.wristband_count as f64))],
-                            )))
+                            )];
+                            if let Some(material) = material {
+                                meta_parts.push(material);
+                            }
+                            meta_parts.push(updated);
+                            h_flex()
+                                .id(SharedString::from(project.id.clone()))
+                                .items_center()
+                                .gap_3()
+                                .px_4()
+                                .py_3()
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .size_9()
+                                        .rounded(radius)
+                                        .bg(cx.theme().secondary)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(initial),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_0()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(self.fonts.mono.clone())
+                                                .text_color(muted)
+                                                .child(meta_parts.join(" · ")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .when(locked, |this| {
+                                            this.bg(primary).text_color(primary_fg)
+                                        })
+                                        .when(!locked, |this| this.bg(cx.theme().secondary))
+                                        .child(div().text_xs().child(if locked {
+                                            self.t("gpui.projects.locked")
+                                        } else {
+                                            self.t("gpui.projects.draft")
+                                        })),
+                                )
+                                .child(
+                                    Button::new(format!("open-{}", project.id))
+                                        .ghost()
+                                        .small()
+                                        .label(self.t("common.open"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_project(id.clone(), name.clone(), cx)
+                                        })),
+                                )
+                        })),
+                )
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p_5()
+                    .rounded(radius_lg)
+                    .bg(cx.theme().secondary)
+                    .child(
+                        v_flex()
+                            .gap_1()
                             .child(
-                                Button::new(format!("open-{}", project.id))
-                                    .ghost()
-                                    .small()
-                                    .label(self.t("common.open"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.page = Page::ProjectDetail {
-                                            id: id.clone(),
-                                            name: name.clone(),
-                                        };
-                                        match this.service.list_wristbands(&id) {
-                                            Ok(wristbands) => this.wristbands = wristbands,
-                                            Err(error) => this.set_error(&error),
-                                        }
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.t("gpui.projects.moveTitle")),
                             )
-                    })),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(self.t("gpui.projects.moveText")),
+                            ),
+                    )
+                    .child(
+                        Button::new("project-import")
+                            .outline()
+                            .small()
+                            .label(self.t("common.importEllipsis"))
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_import(cx))),
+                    ),
             )
     }
 
@@ -1816,7 +3278,12 @@ impl Shell {
     }
 
     fn wristband_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger_foreground);
+        let (border, muted, danger, foreground) = (
+            cx.theme().border,
+            cx.theme().muted_foreground,
+            cx.theme().danger_foreground,
+            cx.theme().foreground,
+        );
         let error = self.error.clone();
         let body = match self.wb_tab {
             WbTab::Overview => self.overview_tab(cx).into_any_element(),
@@ -1839,50 +3306,79 @@ impl Shell {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowLeft)
-                            .label(self.t("header.back"))
                             .on_click(cx.listener(|this, _, _, cx| this.back_to_project(cx))),
                     )
                     .child(
-                        div()
-                            .font_family(self.fonts.heading.clone())
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.page.title(self.lang)),
-                    )
-                    .child(div().text_sm().text_color(muted).child(match &self.page {
-                        Page::Wristband { project_name, .. } => project_name.clone(),
-                        _ => String::new(),
-                    })),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(self.t("dashboard.projects")),
+                            )
+                            .child(div().text_sm().text_color(muted).child("/"))
+                            .child(div().text_sm().text_color(muted).child(match &self.page {
+                                Page::Wristband { project_name, .. } => project_name.clone(),
+                                _ => String::new(),
+                            }))
+                            .child(div().text_sm().text_color(muted).child("/"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(foreground)
+                                    .child(self.page.title(self.lang)),
+                            ),
+                    ),
             )
             .child(
-                h_flex().gap_1().px_6().pt_3().children(
-                    [
-                        ("wb-tab-overview", self.t("nav.overview"), WbTab::Overview),
-                        (
-                            "wb-tab-artwork",
-                            self.t("wristband.tab.artwork"),
-                            WbTab::Artwork,
-                        ),
-                        ("wb-tab-data", self.t("wristband.tab.data"), WbTab::Data),
-                        (
-                            "wb-tab-canvas",
-                            self.t("wristband.tab.canvas"),
-                            WbTab::Canvas,
-                        ),
-                        ("wb-tab-generate", self.t("generate.title"), WbTab::Generate),
-                    ]
-                    .into_iter()
-                    .map(|(id, label, tab)| {
-                        Button::new(id)
-                            .small()
-                            .label(label)
-                            .selected(self.wb_tab == tab)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.wb_tab = tab;
-                                cx.notify();
-                            }))
-                    }),
-                ),
+                h_flex()
+                    .gap_1()
+                    .px_6()
+                    .pt_3()
+                    .border_b_1()
+                    .border_color(border)
+                    .children(
+                        [
+                            ("wb-tab-overview", self.t("nav.overview"), WbTab::Overview),
+                            (
+                                "wb-tab-artwork",
+                                self.t("wristband.tab.artwork"),
+                                WbTab::Artwork,
+                            ),
+                            ("wb-tab-data", self.t("wristband.tab.data"), WbTab::Data),
+                            (
+                                "wb-tab-canvas",
+                                self.t("wristband.tab.canvas"),
+                                WbTab::Canvas,
+                            ),
+                            ("wb-tab-generate", self.t("generate.title"), WbTab::Generate),
+                        ]
+                        .into_iter()
+                        .map(|(id, label, tab)| {
+                            let selected = self.wb_tab == tab;
+                            Button::new(id)
+                                .ghost()
+                                .small()
+                                .child(
+                                    div()
+                                        .when(selected, |this| {
+                                            this.border_b_2()
+                                                .border_color(foreground)
+                                                .pb_1()
+                                                .font_weight(FontWeight::MEDIUM)
+                                        })
+                                        .when(!selected, |this| this.text_color(muted).pb_1())
+                                        .child(label),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.wb_tab = tab;
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
             )
             .when(error.is_some(), |this| {
                 this.child(
@@ -1898,7 +3394,12 @@ impl Shell {
     }
 
     fn overview_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let (border, muted, radius_lg, background) = (
+            cx.theme().border,
+            cx.theme().muted_foreground,
+            cx.theme().radius_lg,
+            cx.theme().background,
+        );
         let wristband = self.wristband.clone();
         let confirm_delete = self.confirm_delete_wb;
 
@@ -1917,53 +3418,71 @@ impl Shell {
                         .child(self.t("gpui.wristband.noneSelected")),
                 )
             })
-            .children(wristband.iter().flat_map(|w| {
-                [
-                    info_row(
-                        self.t("common.status"),
-                        match w.status {
-                            WristbandStatusDto::InProgress => {
-                                self.t("wristband.status.in_progress")
-                            }
-                            WristbandStatusDto::ReadyToExport => {
-                                self.t("wristband.status.ready_to_export")
-                            }
-                            WristbandStatusDto::Exported => self.t("wristband.status.exported"),
-                        },
-                        muted,
+            .child(
+                v_flex()
+                    .gap_2()
+                    .p_5()
+                    .rounded(radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("gpui.wristband.production")),
                     )
-                    .into_any_element(),
-                    info_row(
-                        self.t("wristband.quantity"),
-                        crate::i18n::count_format(self.lang, w.quantity as f64),
-                        muted,
-                    )
-                    .into_any_element(),
-                    info_row(
-                        self.t("wristband.securityCut"),
-                        match w.security_cut {
-                            SecurityCutDto::Left => self.t("common.left"),
-                            SecurityCutDto::Right => self.t("common.right"),
-                        },
-                        muted,
-                    )
-                    .into_any_element(),
-                    info_row(
-                        self.t("common.created"),
-                        crate::i18n::date_time(Some(w.created_at_ms), self.lang),
-                        muted,
-                    )
-                    .into_any_element(),
-                    info_row(
-                        self.t("common.updated"),
-                        crate::i18n::date_time(Some(w.updated_at_ms), self.lang),
-                        muted,
-                    )
-                    .into_any_element(),
-                ]
-            }))
+                    .children(wristband.iter().flat_map(|w| {
+                        [
+                            info_row(
+                                self.t("common.status"),
+                                match w.status {
+                                    WristbandStatusDto::InProgress => {
+                                        self.t("wristband.status.in_progress")
+                                    }
+                                    WristbandStatusDto::ReadyToExport => {
+                                        self.t("wristband.status.ready_to_export")
+                                    }
+                                    WristbandStatusDto::Exported => {
+                                        self.t("wristband.status.exported")
+                                    }
+                                },
+                                muted,
+                            )
+                            .into_any_element(),
+                            info_row(
+                                self.t("wristband.quantity"),
+                                crate::i18n::count_format(self.lang, w.quantity as f64),
+                                muted,
+                            )
+                            .into_any_element(),
+                            info_row(
+                                self.t("wristband.securityCut"),
+                                match w.security_cut {
+                                    SecurityCutDto::Left => self.t("common.left"),
+                                    SecurityCutDto::Right => self.t("common.right"),
+                                },
+                                muted,
+                            )
+                            .into_any_element(),
+                            info_row(
+                                self.t("common.created"),
+                                crate::i18n::date_time(Some(w.created_at_ms), self.lang),
+                                muted,
+                            )
+                            .into_any_element(),
+                            info_row(
+                                self.t("common.updated"),
+                                crate::i18n::date_time(Some(w.updated_at_ms), self.lang),
+                                muted,
+                            )
+                            .into_any_element(),
+                        ]
+                    })),
+            )
             .child(
                 div()
+                    .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.t("gpui.wristband.details")),
             )
@@ -4422,20 +5941,30 @@ impl Render for Shell {
                     .when(self.sidebar_collapsed, |this| this.w_12())
                     .when(!self.sidebar_collapsed, |this| this.w_72())
                     .flex_none()
+                    .h_full()
+                    .min_h_0()
+                    .overflow_hidden()
                     .child(self.sidebar(cx)),
             )
             .child(
-                div().flex_1().min_w_0().p_2().pl_0().child(
-                    v_flex()
-                        .size_full()
-                        .rounded(radius)
-                        .border_1()
-                        .border_color(border)
-                        .bg(background)
-                        .shadow_sm()
-                        .child(self.header(cx))
-                        .child(self.content(cx)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .min_h_0()
+                    .p_2()
+                    .pl_0()
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .shadow_sm()
+                            .child(self.header(cx))
+                            .child(self.content(cx)),
+                    ),
             )
     }
 }
@@ -4554,12 +6083,27 @@ mod tests {
             window.click("dark-mode", cx);
             assert!(shell.read(cx).dark);
 
+            window.render_frame(cx);
             window.click("collapse", cx);
             assert!(shell.read(cx).sidebar_collapsed);
 
-            window.click("header-search", cx);
-            window.input("Alpha", cx);
-            window.click("header-search-btn", cx);
+            shell.update(cx, |shell, cx| {
+                shell.page = Page::Dashboard;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("dash-range-7", cx);
+            assert_eq!(shell.read(cx).chart_range, 2);
+            window.click("dash-scope-tab-1", cx);
+            assert_eq!(shell.read(cx).dash_scope_tab, 1);
+
+            window.click("nav-search", cx);
+            assert!(matches!(shell.read(cx).page, Page::CodeRegistry));
+            let query = shell.read(cx).code_query.clone();
+            query.update(cx, |state, cx| {
+                state.set_value("Alpha", window, cx);
+            });
+            window.click("code-search", cx);
             assert!(matches!(shell.read(cx).page, Page::CodeRegistry));
         })
         .unwrap();

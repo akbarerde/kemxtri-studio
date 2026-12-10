@@ -417,3 +417,17 @@ drafts with the TS validation rules ported). i18n now lives in
 TS catalogs) with a persisted language + dark-mode choice in
 `settings.json`. The old Tauri/React frontend has been removed;
 this repository is Rust-only (GPUI shell + host + domain crates).
+
+The shell chrome and dashboard now follow the FigCraft redesign in
+`design/figcraft/` (shadcn/ui `dashboard-01` parity): inset sidebar
+with brand button, Quick Create, Documents + Recent groups and the
+Operator footer; header with panel toggle, separator, breadcrumb
+and a per-page action (Import `.kemxtri`, or Export… on wristband
+pages); gradient section cards with trend badges computed from
+real export history; a stacked two-series area chart (wristbands +
+sheets, 7/30/90-day toggle); and the runs table with scope tabs,
+row selection, and pagination. Projects (ledger rows, live search,
+import card), Exports (scope tabs + history table), Code Registry
+(stat cards + codes table), and Settings/Help (card sections)
+follow the same screens. Geist is used for all dashboard text;
+Geist Mono remains for codes and tabular figures.
