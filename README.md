@@ -40,7 +40,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked -j 1
 ```
 
-UI copy lives in `app/src/i18n_catalog.rs` (English/Indonesian tables — keep them key-aligned). Brand assets live in `app/assets/brand/`; `favicon.ico` is embedded into the exe at build time.
+UI copy lives in `app/src/i18n_catalog.rs` (English only for now). Brand assets live in `app/assets/brand/`; `favicon.ico` is embedded into the exe at build time.
 
 ## Security & license
 
