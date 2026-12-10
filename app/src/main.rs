@@ -78,7 +78,7 @@ fn main() {
 
     let service = service::Service::new(state);
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
 
@@ -100,8 +100,10 @@ fn main() {
             theme::apply(cx, &fonts, settings.dark);
 
             let service = service.clone();
+            let window_bounds = WindowBounds::centered(None, size(px(1440.), px(900.)), cx);
             gpui_kit::open_window(
                 WindowOptions {
+                    window_bounds: Some(window_bounds),
                     window_min_size: Some(size(px(1024.), px(680.))),
                     ..Default::default()
                 },

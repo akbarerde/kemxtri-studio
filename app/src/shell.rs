@@ -696,6 +696,7 @@ impl Shell {
                                             }))
                                             .child(
                                                 h_flex()
+                                                    .w_full()
                                                     .items_center()
                                                     .gap_2()
                                                     .child(Icon::new(IconName::Plus).small())
@@ -720,7 +721,7 @@ impl Shell {
                 ),
             )
             .child(
-                SidebarGroup::new(self.t("gpui.workbenchGroup")).child(
+                SidebarGroup::new("").child(
                     SidebarMenu::new()
                         .child(
                             SidebarMenuItem::new(self.t("nav.dashboard"))
@@ -812,10 +813,20 @@ impl Shell {
                                         .small()
                                         .w_full()
                                         .selected(matches!(self.page, Page::Settings))
-                                        .icon(IconName::Settings)
-                                        .when(!self.sidebar_collapsed, |this| {
-                                            this.label(self.t("nav.settings"))
-                                        })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .gap_2()
+                                                .when(self.sidebar_collapsed, |this| {
+                                                    this.justify_center()
+                                                })
+                                                .child(Icon::new(IconName::Settings).small())
+                                                .when(!self.sidebar_collapsed, |this| {
+                                                    this.child(self.t("nav.settings"))
+                                                        .child(div().flex_1())
+                                                }),
+                                        )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open(Page::Settings, cx)
                                         })),
@@ -826,10 +837,20 @@ impl Shell {
                                         .small()
                                         .w_full()
                                         .selected(matches!(self.page, Page::Help))
-                                        .icon(IconName::BookOpen)
-                                        .when(!self.sidebar_collapsed, |this| {
-                                            this.label(self.t("nav.help"))
-                                        })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .gap_2()
+                                                .when(self.sidebar_collapsed, |this| {
+                                                    this.justify_center()
+                                                })
+                                                .child(Icon::new(IconName::BookOpen).small())
+                                                .when(!self.sidebar_collapsed, |this| {
+                                                    this.child(self.t("nav.help"))
+                                                        .child(div().flex_1())
+                                                }),
+                                        )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.open(Page::Help, cx)),
                                         ),
@@ -840,10 +861,20 @@ impl Shell {
                                         .small()
                                         .w_full()
                                         .selected(matches!(self.page, Page::CodeRegistry))
-                                        .icon(IconName::Search)
-                                        .when(!self.sidebar_collapsed, |this| {
-                                            this.label(self.t("gpui.common.search"))
-                                        })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .gap_2()
+                                                .when(self.sidebar_collapsed, |this| {
+                                                    this.justify_center()
+                                                })
+                                                .child(Icon::new(IconName::Search).small())
+                                                .when(!self.sidebar_collapsed, |this| {
+                                                    this.child(self.t("gpui.common.search"))
+                                                        .child(div().flex_1())
+                                                }),
+                                        )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open(Page::CodeRegistry, cx)
                                         })),
@@ -859,11 +890,13 @@ impl Shell {
                                 )
                                 .child(
                                     h_flex()
+                                        .w_full()
                                         .items_center()
                                         .gap_2()
                                         .child(
                                             div()
                                                 .size_7()
+                                                .flex_none()
                                                 .rounded_full()
                                                 .bg(cx.theme().sidebar_primary)
                                                 .text_color(cx.theme().sidebar_primary_foreground)
@@ -1231,6 +1264,7 @@ impl Shell {
                 (wristbands + sheets) as f64,
             ));
         }
+        let chart_empty = points.iter().all(|p| p.1 == 0.0 && p.2 == 0.0);
         let mut runs = self.dash_history.clone();
         runs.sort_by(|a, b| {
             b.generated_at_ms
@@ -1282,7 +1316,7 @@ impl Shell {
                 .border_color(border)
                 .shadow_xs()
                 .bg(linear_gradient(
-                    180.,
+                    0.,
                     linear_color_stop(primary.opacity(0.05), 0.),
                     linear_color_stop(primary.opacity(0.), 1.),
                 ))
@@ -1503,30 +1537,42 @@ impl Shell {
                                     ),
                             ),
                     )
-                    .child(
-                        div().h_64().child(
-                            AreaChart::new(points)
-                                .id("dashboard-chart")
-                                .x(|point: &(String, f64, f64)| point.0.clone())
-                                .y(|point: &(String, f64, f64)| point.2)
-                                .stroke(cx.theme().chart_2)
-                                .fill(cx.theme().chart_1.opacity(0.7))
-                                .name(self.t("dashboard.sheets"))
-                                .natural()
-                                .y(|point: &(String, f64, f64)| point.1)
-                                .stroke(cx.theme().chart_5)
-                                .fill(linear_gradient(
-                                    180.,
-                                    linear_color_stop(primary.opacity(0.9), 0.),
-                                    linear_color_stop(primary.opacity(0.35), 1.),
-                                ))
-                                .name(self.t("gpui.dashboard.chartTitle"))
-                                .natural()
-                                .x_tick_count(6)
-                                .grid_dashed(true)
-                                .y_axis(false),
-                        ),
-                    ),
+                    .when(chart_empty, |this| {
+                        this.child(
+                            div().h_64().flex().items_center().justify_center().child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(self.t("dashboard.chart.emptyDescription")),
+                            ),
+                        )
+                    })
+                    .when(!chart_empty, |this| {
+                        this.child(
+                            div().h_64().child(
+                                AreaChart::new(points)
+                                    .id("dashboard-chart")
+                                    .x(|point: &(String, f64, f64)| point.0.clone())
+                                    .y(|point: &(String, f64, f64)| point.2)
+                                    .stroke(cx.theme().chart_2)
+                                    .fill(cx.theme().chart_1.opacity(0.7))
+                                    .name(self.t("dashboard.sheets"))
+                                    .natural()
+                                    .y(|point: &(String, f64, f64)| point.1)
+                                    .stroke(cx.theme().chart_5)
+                                    .fill(linear_gradient(
+                                        180.,
+                                        linear_color_stop(primary.opacity(0.9), 0.),
+                                        linear_color_stop(primary.opacity(0.35), 1.),
+                                    ))
+                                    .name(self.t("gpui.dashboard.chartTitle"))
+                                    .natural()
+                                    .x_tick_count(6)
+                                    .grid_dashed(true)
+                                    .y_axis(false),
+                            ),
+                        )
+                    }),
             )
             .child(
                 h_flex()
