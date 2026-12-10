@@ -1,0 +1,9 @@
+# Development commands.
+#
+#   cargo hot   build, open the app, and auto-reload on every save
+#               (requires cargo-watch: cargo install cargo-watch)
+#
+# Plain `cargo run` still builds and launches the app normally; it
+# just does not watch for changes.
+[alias]
+hot = "watch -x run"
