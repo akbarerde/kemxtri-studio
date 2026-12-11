@@ -111,7 +111,7 @@ pub struct TablePreviewDto {
     pub samples: Vec<Vec<String>>,
     /// Rows including the first one.
     pub row_count: u32,
-    /// Whether the first row looks like a header.
+    /// Whether to use the first row as column names. Initially detected from the file.
     pub has_header: bool,
 }
 

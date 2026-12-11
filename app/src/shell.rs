@@ -16,9 +16,13 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 
+mod artwork;
+mod canvas;
+mod data;
 mod deletion;
+mod printing;
 mod records;
-use deletion::DeleteKind;
+mod tables;
 use gpui_kit::component::button::{
     Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _,
 };
@@ -56,6 +60,7 @@ use kemxtri_merge::{ElementDto, ElementKindDto};
 use kemxtri_projects::{
     ProjectDto, SecurityCutDto, WristbandDto, WristbandInput, WristbandStatusDto,
 };
+use tables::{Column, TableKind, TableState};
 
 use crate::i18n::{self, Lang};
 use crate::service::Service;
@@ -230,62 +235,12 @@ impl ProjectTableStatus {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum TableColumn {
-    Organizer,
-    Material,
-    Quantity,
-    Status,
+#[derive(Clone, Copy)]
+enum WristbandFile {
+    Artwork,
+    Data,
 }
 
-impl TableColumn {
-    fn label_key(self) -> &'static str {
-        match self {
-            Self::Organizer => "projects.table.organizer",
-            Self::Material => "projects.table.material",
-            Self::Quantity => "projects.table.quantity",
-            Self::Status => "projects.table.status",
-        }
-    }
-
-    const ALL: [Self; 4] = [
-        Self::Organizer,
-        Self::Material,
-        Self::Quantity,
-        Self::Status,
-    ];
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DetailColumn {
-    Description,
-    Category,
-    Material,
-    Quantity,
-    Status,
-}
-
-impl DetailColumn {
-    fn label_key(self) -> &'static str {
-        match self {
-            Self::Description => "projects.panel.description",
-            Self::Category => "error.label.category",
-            Self::Material => "projects.table.material",
-            Self::Quantity => "projects.table.quantity",
-            Self::Status => "projects.table.status",
-        }
-    }
-
-    const ALL: [Self; 5] = [
-        Self::Description,
-        Self::Category,
-        Self::Material,
-        Self::Quantity,
-        Self::Status,
-    ];
-}
-
-#[derive(Clone)]
 struct PendingArtwork {
     path: String,
     info: ArtworkFileDto,
@@ -365,24 +320,9 @@ const CANVAS_VIEWPORT_H: f64 = 360.0;
 const CANVAS_FIT_PAD: f64 = 96.0;
 const CANVAS_ACTUAL_WIDTH_PX: f64 = 850.0;
 
-fn canvas_round_mm(value: f64) -> f64 {
-    (value * 10.0).round() / 10.0
-}
-
-fn canvas_fmt_mm(value: f64) -> String {
-    let rounded = canvas_round_mm(value);
-    if rounded == rounded.trunc() {
-        format!("{}", rounded as i64)
-    } else {
-        format!("{rounded:.1}")
-    }
-}
-
-#[derive(Clone)]
 struct PendingDataImport {
     path: String,
     preview: TablePreviewDto,
-    has_header: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -478,7 +418,7 @@ fn workspace_sidebar(
 
 fn section_header(
     title: SharedString,
-    description: SharedString,
+    description: Option<SharedString>,
     action: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
@@ -501,12 +441,14 @@ fn section_header(
                         .text_color(cx.theme().foreground)
                         .child(title),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(description),
-                ),
+                .when_some(description, |header, description| {
+                    header.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(description),
+                    )
+                }),
         )
         .child(action)
 }
@@ -515,28 +457,22 @@ struct MetricCardData {
     id: &'static str,
     label: SharedString,
     value: u32,
-    badge: SharedString,
-    badge_up: bool,
+    change: Option<(SharedString, bool)>,
     trend: SharedString,
     note: SharedString,
 }
 
-fn rate_percent(current: f64, previous: f64) -> f64 {
-    if previous == 0.0 {
-        if current == 0.0 { 0.0 } else { 100.0 }
-    } else {
-        (current - previous) / previous * 100.0
+fn rate_badge(current: f64, previous: f64) -> Option<(SharedString, bool)> {
+    if previous == 0.0 || current == previous {
+        return None;
     }
-}
-
-fn rate_badge(current: f64, previous: f64) -> (SharedString, bool) {
-    let rate = rate_percent(current, previous);
+    let rate = (current - previous) / previous * 100.0;
     let text = format!(
         "{}{}%",
         if rate >= 0.0 { "+" } else { "-" },
         i18n::format_fixed(Lang::En, rate.abs(), 1)
     );
-    (text.into(), rate >= 0.0)
+    Some((text.into(), rate > 0.0))
 }
 
 fn metric_card(card: &MetricCardData, cx: &App) -> impl IntoElement {
@@ -569,30 +505,32 @@ fn metric_card(card: &MetricCardData, cx: &App) -> impl IntoElement {
                         .text_color(muted)
                         .child(card.label.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .h(px(22.))
-                        .px(px(8.))
-                        .flex_shrink_0()
-                        .rounded(px(999.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(badge_bg)
-                        .text_xs()
-                        .text_color(muted)
-                        .child(
-                            Icon::new(if card.badge_up {
-                                CatalogIcon::ArrowUpRight
-                            } else {
-                                CatalogIcon::ArrowDownRight
-                            })
-                            .xsmall(),
-                        )
-                        .child(card.badge.clone()),
-                ),
+                .when_some(card.change.as_ref(), |header, (label, up)| {
+                    header.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(22.))
+                            .px(px(8.))
+                            .flex_shrink_0()
+                            .rounded(px(999.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(badge_bg)
+                            .text_xs()
+                            .text_color(muted)
+                            .child(
+                                Icon::new(if *up {
+                                    CatalogIcon::ArrowUpRight
+                                } else {
+                                    CatalogIcon::ArrowDownRight
+                                })
+                                .xsmall(),
+                            )
+                            .child(label.clone()),
+                    )
+                }),
         )
         .child(
             div()
@@ -808,7 +746,7 @@ fn projects_chart_card(
         .border_color(cx.theme().border)
         .child(section_header(
             control_label("projects.chart.title"),
-            subtitle,
+            Some(subtitle),
             chart_range_tabs(range, cx, shell),
             cx,
         ))
@@ -1016,29 +954,6 @@ fn dash_or(text: &str) -> SharedString {
     }
 }
 
-fn table_checkbox(checked: bool, cx: &App) -> impl IntoElement {
-    let border = cx.theme().border;
-    let primary = cx.theme().primary;
-    let primary_fg = cx.theme().primary_foreground;
-
-    div()
-        .size(px(16.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if checked { primary } else { border })
-        .when(checked, move |this| {
-            this.bg(primary).child(
-                Icon::new(CatalogIcon::Check)
-                    .xsmall()
-                    .text_color(primary_fg),
-            )
-        })
-}
-
 fn project_status_badge(status: ProjectTableStatus, cx: &App) -> impl IntoElement {
     let color = match status {
         ProjectTableStatus::Exported => cx.theme().success,
@@ -1084,228 +999,21 @@ fn table_number_cell(value: SharedString, width: Pixels, cx: &App) -> impl IntoE
         .child(value)
 }
 
-fn table_page_button(
-    id: &'static str,
-    icon: CatalogIcon,
-    enabled: bool,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-    _cx: &App,
-) -> impl IntoElement {
-    Button::new(id)
-        .small()
-        .h(px(28.))
-        .w(px(28.))
-        .rounded(px(6.))
-        .icon(icon)
-        .disabled(!enabled)
-        .when(enabled, |this| this.cursor_pointer())
-        .on_click(move |_, window, cx| on_click(window, cx))
-}
-
-fn table_columns_menu(
-    show: [bool; 4],
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let hover = cx.theme().secondary_hover;
-    let fg = cx.theme().foreground;
-
-    div()
-        .id("projects-columns-menu")
-        .occlude()
-        .absolute()
-        .top(px(34.))
-        .right_0()
-        .w(px(200.))
-        .p_1()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(
-            TableColumn::ALL
-                .into_iter()
-                .enumerate()
-                .map(|(ix, column)| {
-                    let toggle_shell = shell.clone();
-                    div()
-                        .id(("projects-column-toggle", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label(column.label_key()))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover))
-                        .on_click(move |_, _, cx| {
-                            toggle_shell.update(cx, |this, cx| {
-                                this.toggle_table_column(column, cx);
-                            });
-                        })
-                        .child(table_checkbox(show[ix], cx))
-                        .child(control_label(column.label_key()))
-                }),
-        )
-}
-
-fn projects_table_toolbar(
-    view: &ProjectsTableView,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let selected = view.selected.len();
-    let delete_shell = shell.clone();
-    let columns_shell = shell.clone();
-
-    let delete_label = control_label("projects.table.delete");
-    let delete = Button::new("projects-delete")
-        .small()
-        .h(px(28.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .icon(CatalogIcon::Trash)
-        .label(delete_label)
-        .danger()
-        .outline()
-        .on_click(move |_, window, cx| {
-            delete_shell.update(cx, |s, cx| {
-                s.request_delete(DeleteKind::Projects, None, window, cx)
-            });
-        });
-
-    let customize = div()
-        .relative()
-        .child(
-            div()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Button::new("projects-customize-columns")
-                        .outline()
-                        .small()
-                        .h(px(28.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .icon(CatalogIcon::Columns3)
-                        .label(control_label("projects.table.customize"))
-                        .dropdown_caret(true)
-                        .on_click(move |_, _, cx| {
-                            columns_shell.update(cx, |this, cx| this.toggle_table_columns(cx));
-                        }),
-                ),
-        )
-        .when(view.columns_open, |this| {
-            this.child(
-                deferred(fade_in(
-                    table_columns_menu(
-                        [
-                            view.show_organizer,
-                            view.show_material,
-                            view.show_quantity,
-                            view.show_status,
-                        ],
-                        cx,
-                        shell,
-                    ),
-                    "columns-menu-fade",
-                ))
-                .with_priority(2),
-            )
-        });
-
-    let actions = div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(customize)
-        .when(selected > 0, move |this| this.child(delete));
+fn projects_table_toolbar(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
+    let actions = TableKind::Projects.actions(view.project_table, shell);
 
     div().w_full().pb(px(16.)).child(section_header(
         control_label("projects.table.title"),
-        control_label("projects.table.description"),
+        None,
         actions,
         cx,
     ))
 }
 
-fn projects_table_header(
-    all_selected: bool,
-    visible_ids: &[String],
-    show: [bool; 4],
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let ids = visible_ids.to_vec();
-    let select_shell = shell.clone();
-
-    div()
-        .flex()
-        .items_center()
-        .h(px(44.))
-        .px(px(16.))
-        .gap(px(12.))
-        .bg(cx.theme().secondary)
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .id("projects-select-page")
-                .role(gpui_kit::Role::Button)
-                .aria_label(control_label("table.selectAll"))
-                .cursor_pointer()
-                .on_click(move |_, _, cx| {
-                    select_shell.update(cx, |this, cx| this.toggle_table_page(&ids, cx));
-                })
-                .child(table_checkbox(all_selected, cx)),
-        )
-        .child(table_header_cell(
-            control_label("projects.table.project"),
-            None,
-            cx,
-        ))
-        .when(show[0], |this| {
-            this.child(table_header_cell(
-                control_label("projects.table.organizer"),
-                None,
-                cx,
-            ))
-        })
-        .when(show[1], |this| {
-            this.child(table_header_cell(
-                control_label("projects.table.material"),
-                None,
-                cx,
-            ))
-        })
-        .when(show[2], |this| {
-            this.child(table_header_cell(
-                control_label("projects.table.quantity"),
-                Some(px(100.)),
-                cx,
-            ))
-        })
-        .when(show[3], |this| {
-            this.child(table_header_cell(
-                control_label("projects.table.status"),
-                Some(px(130.)),
-                cx,
-            ))
-        })
-        .child(div().w(px(32.)).flex_shrink_0())
-}
-
 fn projects_table_row(
     row: &ProjectTableRow,
-    table: &ProjectsTableView,
+    view: &PageView,
     last: bool,
-    show: [bool; 4],
     cx: &App,
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
@@ -1313,9 +1021,7 @@ fn projects_table_row(
     let hover = cx.theme().secondary_hover;
     let selected_bg = cx.theme().secondary_active;
     let muted = cx.theme().muted_foreground;
-    let selected = table.selected.contains(&row.id);
-    let row_id = row.id.clone();
-    let toggle_shell = shell.clone();
+    let selected = view.project_table.selected.contains(&row.id);
     let open_shell = shell.clone();
     let open_id = row.id.clone();
 
@@ -1324,28 +1030,16 @@ fn projects_table_row(
         .flex()
         .items_center()
         .h(px(52.))
-        .px(px(16.))
-        .gap(px(12.))
+        .px_4()
+        .gap_3()
         .when(selected, move |this| this.bg(selected_bg))
         .hover(move |style| style.bg(hover))
         .when(!last, move |this| this.border_b_1().border_color(border))
-        .child(
-            Checkbox::new(SharedString::from(format!("projects-row-check-{}", row.id)))
-                .small()
-                .accessibility_label(control_label_with(
-                    "print.selectRow",
-                    "name",
-                    row.name.as_ref(),
-                ))
-                .checked(selected)
-                .on_click(move |_, _, cx| {
-                    toggle_shell.update(cx, |this, cx| this.toggle_table_row(row_id.clone(), cx));
-                }),
-        )
+        .child(TableKind::Projects.row_checkbox(&row.id, &row.name, selected, shell))
         .child(
             Button::new(SharedString::from(format!("projects-row-open-{}", row.id)))
                 .when_some(
-                    table.page_focus.filter(|f| f.id == row.id),
+                    view.page_focus.filter(|f| f.id == row.id),
                     |button, focus| button.track_focus(&focus.handle),
                 )
                 .ghost()
@@ -1358,7 +1052,7 @@ fn projects_table_row(
                     open_shell.update(cx, |this, cx| this.open_project(open_id.clone(), cx));
                 }),
         )
-        .when(show[0], |this| {
+        .when(view.project_table.shows(Column::Organizer), |this| {
             this.child(
                 div()
                     .flex_1()
@@ -1370,7 +1064,7 @@ fn projects_table_row(
                     .child(row.organizer.clone()),
             )
         })
-        .when(show[1], |this| {
+        .when(view.project_table.shows(Column::Material), |this| {
             this.child(
                 div()
                     .flex_1()
@@ -1382,10 +1076,10 @@ fn projects_table_row(
                     .child(row.material.clone()),
             )
         })
-        .when(show[2], |this| {
+        .when(view.project_table.shows(Column::Quantity), |this| {
             this.child(table_number_cell(row.quantity.clone(), px(100.), cx))
         })
-        .when(show[3], |this| {
+        .when(view.project_table.shows(Column::Status), |this| {
             this.child(
                 div()
                     .w(px(130.))
@@ -1397,118 +1091,11 @@ fn projects_table_row(
             )
         })
         .child(deletion::row_delete(
-            DeleteKind::Projects,
+            TableKind::Projects,
             &row.id,
             &row.name,
             shell,
         ))
-}
-
-fn projects_table_footer(
-    selected: usize,
-    total: usize,
-    page: usize,
-    pages: usize,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let border = cx.theme().border;
-    let muted = cx.theme().muted_foreground;
-    let selected_label = i18n::translate(
-        Lang::En,
-        "table.selected",
-        &[
-            ("selected", i18n::P::N(selected as f64)),
-            ("total", i18n::P::N(total as f64)),
-        ],
-    );
-    let page_label = i18n::translate(
-        Lang::En,
-        "table.page",
-        &[
-            ("page", i18n::P::N((page + 1) as f64)),
-            ("pages", i18n::P::N(pages as f64)),
-        ],
-    );
-    let first_shell = shell.clone();
-    let prev_shell = shell.clone();
-    let next_shell = shell.clone();
-    let last_shell = shell.clone();
-
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .px(px(16.))
-        .py(px(10.))
-        .w_full()
-        .border_t_1()
-        .border_color(border)
-        .child(div().text_xs().text_color(muted).child(selected_label))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(control_label_n("table.fixedPageSize", 10)),
-                )
-                .child(div().text_xs().text_color(muted).child(page_label))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(table_page_button(
-                            "dashboard-page-first",
-                            CatalogIcon::ChevronsLeft,
-                            page > 0,
-                            move |_, cx| {
-                                first_shell.update(cx, |this, cx| this.set_table_page(0, cx));
-                            },
-                            cx,
-                        ))
-                        .child(table_page_button(
-                            "dashboard-page-prev",
-                            CatalogIcon::ChevronLeft,
-                            page > 0,
-                            move |_, cx| {
-                                prev_shell.update(cx, |this, cx| {
-                                    this.set_table_page(page.saturating_sub(1), cx);
-                                });
-                            },
-                            cx,
-                        ))
-                        .child(table_page_button(
-                            "dashboard-page-next",
-                            CatalogIcon::ChevronRight,
-                            page + 1 < pages,
-                            move |_, cx| {
-                                next_shell.update(cx, |this, cx| {
-                                    this.set_table_page((page + 1).min(pages - 1), cx);
-                                });
-                            },
-                            cx,
-                        ))
-                        .child(table_page_button(
-                            "dashboard-page-last",
-                            CatalogIcon::ChevronsRight,
-                            page + 1 < pages,
-                            move |_, cx| {
-                                last_shell.update(cx, |this, cx| {
-                                    this.set_table_page(pages - 1, cx);
-                                });
-                            },
-                            cx,
-                        )),
-                ),
-        )
 }
 
 fn is_project_file(path: &Path) -> bool {
@@ -1615,43 +1202,12 @@ fn project_transfer_feedback(
     }
 }
 
-struct ProjectsTableView<'a> {
-    page_focus: Option<&'a PageFocus>,
-    transfer: &'a ProjectTransfer,
-    projects: &'a [ProjectDto],
-    wristbands: &'a [WristbandDto],
-    page: usize,
-    selected: &'a HashSet<String>,
-    columns_open: bool,
-    show_organizer: bool,
-    show_material: bool,
-    show_quantity: bool,
-    show_status: bool,
-}
-
-fn projects_table_card(
-    view: &ProjectsTableView,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
+fn projects_table_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
     let rows = project_table_rows(view.projects, view.wristbands);
     let total_rows = rows.len();
-    let pages = total_rows.div_ceil(10).max(1);
-    let page = view.page.min(pages - 1);
-    let start = page * 10;
-    let end = (start + 10).min(total_rows);
-    let visible = &rows[start..end];
-    let visible_ids: Vec<String> = visible.iter().map(|row| row.id.clone()).collect();
-    let all_selected =
-        !visible.is_empty() && visible.iter().all(|row| view.selected.contains(&row.id));
-    let selected = view.selected.len();
+    let visible = view.project_table.visible_rows(&rows);
+    let ids = visible.iter().map(|row| row.id.clone()).collect();
     let muted = cx.theme().muted_foreground;
-    let show = [
-        view.show_organizer,
-        view.show_material,
-        view.show_quantity,
-        view.show_status,
-    ];
 
     div()
         .id("projects-table")
@@ -1659,9 +1215,10 @@ fn projects_table_card(
         .flex_col()
         .w_full()
         .child(projects_table_toolbar(view, cx, shell))
-        .when(!matches!(view.transfer, ProjectTransfer::Idle), |this| {
-            this.child(project_transfer_feedback(view.transfer, cx, shell))
-        })
+        .when(
+            !matches!(view.project_transfer, ProjectTransfer::Idle),
+            |this| this.child(project_transfer_feedback(view.project_transfer, cx, shell)),
+        )
         .child(
             div()
                 .w_full()
@@ -1695,10 +1252,9 @@ fn projects_table_card(
                                     .w_full()
                                     .flex()
                                     .flex_col()
-                                    .child(projects_table_header(
-                                        all_selected,
-                                        &visible_ids,
-                                        show,
+                                    .child(TableKind::Projects.header(
+                                        view.project_table,
+                                        ids,
                                         cx,
                                         shell,
                                     ))
@@ -1707,15 +1263,17 @@ fn projects_table_card(
                                             row,
                                             view,
                                             ix + 1 == visible.len(),
-                                            show,
                                             cx,
                                             shell,
                                         )
                                     })),
                             ),
                     )
-                    .child(projects_table_footer(
-                        selected, total_rows, page, pages, cx, shell,
+                    .child(TableKind::Projects.footer(
+                        view.project_table,
+                        total_rows,
+                        cx,
+                        shell,
                     ))
                 }),
         )
@@ -1763,7 +1321,6 @@ fn projects_page(
             project.created_at_ms >= previous_start && project.created_at_ms < current_start
         })
         .count() as f64;
-    let (projects_badge, projects_badge_up) = rate_badge(projects_current, projects_previous);
     let wristbands_current: f64 = view
         .wristbands
         .iter()
@@ -1776,8 +1333,6 @@ fn projects_page(
         .filter(|item| item.created_at_ms >= previous_start && item.created_at_ms < current_start)
         .map(|item| item.quantity as f64)
         .sum();
-    let (wristbands_badge, wristbands_badge_up) =
-        rate_badge(wristbands_current, wristbands_previous);
     let (sheets_current, sheets_previous) = match view.dashboard {
         Some(overview) => {
             let today = kemxtri_host::startup::local_now().date();
@@ -1806,20 +1361,14 @@ fn projects_page(
                 .filter(|day| day.date >= previous_key && day.date < current_key)
                 .map(|day| day.sheets)
                 .sum();
-            (current as f64, previous as f64)
+            (current, previous)
         }
-        None => (0.0, 0.0),
+        None => (0, 0),
     };
-    let (sheets_badge, sheets_badge_up) = rate_badge(sheets_current, sheets_previous);
     let projects_trend = if active == 0 {
         control_label("dashboard.projectsUpToDate")
     } else {
         control_label_n("dashboard.projectsActive", active)
-    };
-    let sheets_trend = if sheets == 0 {
-        control_label("projects.card.sheetsNone")
-    } else {
-        control_label_n("projects.card.sheetsTrend", sheets)
     };
     let wristbands_trend = if in_progress == 0 {
         control_label("projects.card.wristbandsDone")
@@ -1831,8 +1380,7 @@ fn projects_page(
             id: "projects-card",
             label: control_label("dashboard.projects"),
             value: total_projects,
-            badge: projects_badge,
-            badge_up: projects_badge_up,
+            change: rate_badge(projects_current, projects_previous),
             trend: projects_trend,
             note: control_label("projects.card.projectsNote"),
         },
@@ -1840,8 +1388,7 @@ fn projects_page(
             id: "wristbands-card",
             label: control_label("dashboard.wristbands"),
             value: total_units,
-            badge: wristbands_badge,
-            badge_up: wristbands_badge_up,
+            change: rate_badge(wristbands_current, wristbands_previous),
             trend: wristbands_trend,
             note: control_label("projects.card.wristbandsNote"),
         },
@@ -1849,9 +1396,8 @@ fn projects_page(
             id: "sheets-card",
             label: control_label("dashboard.sheets"),
             value: sheets,
-            badge: sheets_badge,
-            badge_up: sheets_badge_up,
-            trend: sheets_trend,
+            change: rate_badge(f64::from(sheets_current), f64::from(sheets_previous)),
+            trend: control_label_n("projects.card.sheetsTrend", sheets_current),
             note: control_label("projects.card.sheetsNote"),
         },
     ];
@@ -1878,24 +1424,10 @@ fn projects_page(
             .small()
             .h(px(28.))
             .outline()
-            .label(control_label("projectFile.import"))
+            .label(control_label("projectFile.chooseImport"))
             .disabled(view.project_transfer.pending())
             .on_click(move |_, _, cx| shell.update(cx, Shell::choose_project_import))
     });
-    let table = ProjectsTableView {
-        page_focus: view.page_focus,
-        transfer: view.project_transfer,
-        projects: view.projects,
-        wristbands: view.wristbands,
-        page: view.table_page,
-        selected: view.table_selected,
-        columns_open: view.table_columns_open,
-        show_organizer: view.show_organizer,
-        show_material: view.show_material,
-        show_quantity: view.show_quantity,
-        show_status: view.show_status,
-    };
-
     div()
         .id("projects-page")
         .flex_1()
@@ -1939,7 +1471,7 @@ fn projects_page(
                             .child(error.to_owned()),
                     )
                 })
-                .child(projects_table_card(&table, cx, shell))
+                .child(projects_table_card(view, cx, shell))
                 .when(
                     !view.projects.is_empty() && !view.compact_projects,
                     |this| {
@@ -1962,19 +1494,6 @@ fn projects_page(
                     },
                 ),
         )
-}
-
-struct DetailTableView<'a> {
-    page_focus: Option<&'a PageFocus>,
-    items: Vec<&'a WristbandDto>,
-    page: usize,
-    selected: &'a HashSet<String>,
-    columns_open: bool,
-    show_description: bool,
-    show_category: bool,
-    show_material: bool,
-    show_quantity: bool,
-    show_status: bool,
 }
 
 fn detail_stat_card(
@@ -2018,59 +1537,6 @@ fn detail_stat_card(
         )
 }
 
-fn detail_columns_menu(
-    show: [bool; 5],
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let hover = cx.theme().secondary_hover;
-    let fg = cx.theme().foreground;
-
-    div()
-        .id("detail-columns-menu")
-        .occlude()
-        .absolute()
-        .top(px(34.))
-        .right_0()
-        .w(px(200.))
-        .p_1()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(
-            DetailColumn::ALL
-                .into_iter()
-                .enumerate()
-                .map(|(ix, column)| {
-                    let toggle_shell = shell.clone();
-                    div()
-                        .id(("detail-column-toggle", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label(column.label_key()))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover))
-                        .on_click(move |_, _, cx| {
-                            toggle_shell
-                                .update(cx, |this, cx| this.toggle_detail_column(column, cx));
-                        })
-                        .child(table_checkbox(show[ix], cx))
-                        .child(control_label(column.label_key()))
-                }),
-        )
-}
-
 fn wristband_status_badge(status: WristbandStatusDto, cx: &App) -> impl IntoElement {
     let (color, key) = match status {
         WristbandStatusDto::InProgress => (cx.theme().warning, "projects.status.inProgress"),
@@ -2088,32 +1554,8 @@ fn wristband_status_badge(status: WristbandStatusDto, cx: &App) -> impl IntoElem
         .child(control_label(key))
 }
 
-fn detail_table_toolbar(
-    view: &DetailTableView,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let selected = view.selected.len();
+fn detail_table_toolbar(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
     let add_shell = shell.clone();
-    let delete_shell = shell.clone();
-    let columns_shell = shell.clone();
-
-    let delete_label = control_label("projects.table.delete");
-    let delete = Button::new("detail-delete")
-        .small()
-        .h(px(28.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .icon(CatalogIcon::Trash)
-        .label(delete_label)
-        .danger()
-        .outline()
-        .on_click(move |_, window, cx| {
-            delete_shell.update(cx, |s, cx| {
-                s.request_delete(DeleteKind::Wristbands, None, window, cx)
-            });
-        });
-
     let add = Button::new("detail-add-wristband")
         .when_some(
             view.page_focus.filter(|f| f.id == "detail-add-wristband"),
@@ -2125,145 +1567,27 @@ fn detail_table_toolbar(
         .rounded(px(6.))
         .cursor_pointer()
         .icon(CatalogIcon::Plus)
-        .label(control_label("projects.detail.newWristband"))
+        .label(control_label("projects.addWristbandEllipsis"))
         .on_click(move |_, window, cx| {
             add_shell.update(cx, |this, cx| this.open_wristband_form(window, cx));
         });
 
-    let customize = div()
-        .relative()
-        .child(
-            div()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Button::new("detail-customize-columns")
-                        .outline()
-                        .small()
-                        .h(px(28.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .icon(CatalogIcon::Columns3)
-                        .label(control_label("projects.table.customize"))
-                        .dropdown_caret(true)
-                        .on_click(move |_, _, cx| {
-                            columns_shell.update(cx, |this, cx| this.toggle_detail_columns(cx));
-                        }),
-                ),
-        )
-        .when(view.columns_open, |this| {
-            this.child(
-                deferred(fade_in(
-                    detail_columns_menu(
-                        [
-                            view.show_description,
-                            view.show_category,
-                            view.show_material,
-                            view.show_quantity,
-                            view.show_status,
-                        ],
-                        cx,
-                        shell,
-                    ),
-                    "detail-columns-menu-fade",
-                ))
-                .with_priority(2),
-            )
-        });
-
-    let actions = div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(customize)
-        .when(selected > 0, move |this| this.child(delete))
+    let actions = TableKind::Wristbands
+        .actions(view.wristband_table, shell)
         .child(add);
 
     div().w_full().pb(px(16.)).child(section_header(
         control_label("projects.chart.title"),
-        control_label("projects.detail.wristbandsDesc"),
+        None,
         actions,
         cx,
     ))
 }
 
-fn detail_table_header(
-    all_selected: bool,
-    visible_ids: &[String],
-    show: [bool; 5],
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let ids = visible_ids.to_vec();
-    let select_shell = shell.clone();
-
-    div()
-        .flex()
-        .items_center()
-        .h(px(44.))
-        .px(px(16.))
-        .gap(px(12.))
-        .bg(cx.theme().secondary)
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .id("detail-select-page")
-                .role(gpui_kit::Role::Button)
-                .aria_label(control_label("table.selectAll"))
-                .cursor_pointer()
-                .on_click(move |_, _, cx| {
-                    select_shell.update(cx, |this, cx| this.toggle_detail_page(&ids, cx));
-                })
-                .child(table_checkbox(all_selected, cx)),
-        )
-        .child(table_header_cell(
-            control_label("projects.panel.name"),
-            None,
-            cx,
-        ))
-        .when(show[0], |this| {
-            this.child(table_header_cell(
-                control_label("projects.panel.description"),
-                None,
-                cx,
-            ))
-        })
-        .when(show[1], |this| {
-            this.child(table_header_cell(
-                control_label("error.label.category"),
-                Some(px(140.)),
-                cx,
-            ))
-        })
-        .when(show[2], |this| {
-            this.child(table_header_cell(
-                control_label("projects.table.material"),
-                None,
-                cx,
-            ))
-        })
-        .when(show[3], |this| {
-            this.child(table_header_cell(
-                control_label("projects.table.quantity"),
-                Some(px(100.)),
-                cx,
-            ))
-        })
-        .when(show[4], |this| {
-            this.child(table_header_cell(
-                control_label("projects.table.status"),
-                Some(px(130.)),
-                cx,
-            ))
-        })
-        .child(div().w(px(32.)).flex_shrink_0())
-}
-
 fn detail_table_row(
     item: &WristbandDto,
-    table: &DetailTableView,
+    view: &PageView,
     last: bool,
-    show: [bool; 5],
     cx: &App,
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
@@ -2272,39 +1596,25 @@ fn detail_table_row(
     let selected_bg = cx.theme().secondary_active;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
-    let toggle_shell = shell.clone();
     let open_shell = shell.clone();
-    let selected = table.selected.contains(&item.id);
+    let selected = view.wristband_table.selected.contains(&item.id);
     let open_id = item.id.clone();
-    let row_id = item.id.clone();
 
     div()
         .id(SharedString::from(format!("detail-row-{}", item.id)))
         .flex()
         .items_center()
         .h(px(52.))
-        .px(px(16.))
-        .gap(px(12.))
+        .px_4()
+        .gap_3()
         .when(selected, move |this| this.bg(selected_bg))
         .hover(move |style| style.bg(hover))
         .when(!last, move |this| this.border_b_1().border_color(border))
-        .child(
-            Checkbox::new(SharedString::from(format!("detail-row-check-{}", item.id)))
-                .small()
-                .accessibility_label(control_label_with(
-                    "print.selectRow",
-                    "name",
-                    item.name.as_ref(),
-                ))
-                .checked(selected)
-                .on_click(move |_, _, cx| {
-                    toggle_shell.update(cx, |this, cx| this.toggle_detail_row(row_id.clone(), cx));
-                }),
-        )
+        .child(TableKind::Wristbands.row_checkbox(&item.id, &item.name, selected, shell))
         .child(
             Button::new(SharedString::from(format!("detail-row-open-{}", item.id)))
                 .when_some(
-                    table.page_focus.filter(|f| f.id == item.id),
+                    view.page_focus.filter(|f| f.id == item.id),
                     |button, focus| button.track_focus(&focus.handle),
                 )
                 .ghost()
@@ -2317,7 +1627,7 @@ fn detail_table_row(
                     open_shell.update(cx, |this, cx| this.open_wristband(open_id.clone(), cx));
                 }),
         )
-        .when(show[0], |this| {
+        .when(view.wristband_table.shows(Column::Description), |this| {
             this.child(
                 div()
                     .flex_1()
@@ -2329,7 +1639,7 @@ fn detail_table_row(
                     .child(dash_or(&item.description)),
             )
         })
-        .when(show[1], |this| {
+        .when(view.wristband_table.shows(Column::Category), |this| {
             this.child(
                 div()
                     .w(px(140.))
@@ -2341,7 +1651,7 @@ fn detail_table_row(
                     .child(SharedString::from(item.category.clone())),
             )
         })
-        .when(show[2], |this| {
+        .when(view.wristband_table.shows(Column::Material), |this| {
             this.child(
                 div()
                     .flex_1()
@@ -2357,14 +1667,14 @@ fn detail_table_row(
                     })),
             )
         })
-        .when(show[3], |this| {
+        .when(view.wristband_table.shows(Column::Quantity), |this| {
             this.child(table_number_cell(
                 SharedString::from(i18n::count_format(Lang::En, f64::from(item.quantity))),
                 px(100.),
                 cx,
             ))
         })
-        .when(show[4], |this| {
+        .when(view.wristband_table.shows(Column::Status), |this| {
             this.child(
                 div()
                     .w(px(130.))
@@ -2376,139 +1686,23 @@ fn detail_table_row(
             )
         })
         .child(deletion::row_delete(
-            DeleteKind::Wristbands,
+            TableKind::Wristbands,
             &item.id,
             &item.name,
             shell,
         ))
 }
 
-fn detail_table_footer(
-    selected: usize,
-    total: usize,
-    page: usize,
-    pages: usize,
+fn detail_table_card(
+    view: &PageView,
+    items: &[&WristbandDto],
     cx: &App,
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
-    let border = cx.theme().border;
+    let total_rows = items.len();
+    let visible = view.wristband_table.visible_rows(items);
+    let ids = visible.iter().map(|item| item.id.clone()).collect();
     let muted = cx.theme().muted_foreground;
-    let selected_label = i18n::translate(
-        Lang::En,
-        "table.selected",
-        &[
-            ("selected", i18n::P::N(selected as f64)),
-            ("total", i18n::P::N(total as f64)),
-        ],
-    );
-    let page_label = i18n::translate(
-        Lang::En,
-        "table.page",
-        &[
-            ("page", i18n::P::N((page + 1) as f64)),
-            ("pages", i18n::P::N(pages as f64)),
-        ],
-    );
-    let first_shell = shell.clone();
-    let prev_shell = shell.clone();
-    let next_shell = shell.clone();
-    let last_shell = shell.clone();
-
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .px(px(16.))
-        .py(px(10.))
-        .w_full()
-        .border_t_1()
-        .border_color(border)
-        .child(div().text_xs().text_color(muted).child(selected_label))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(control_label_n("table.fixedPageSize", 10)),
-                )
-                .child(div().text_xs().text_color(muted).child(page_label))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(table_page_button(
-                            "detail-page-first",
-                            CatalogIcon::ChevronsLeft,
-                            page > 0,
-                            move |_, cx| {
-                                first_shell.update(cx, |this, cx| this.detail_set_page(0, cx));
-                            },
-                            cx,
-                        ))
-                        .child(table_page_button(
-                            "detail-page-prev",
-                            CatalogIcon::ChevronLeft,
-                            page > 0,
-                            move |_, cx| {
-                                prev_shell.update(cx, |this, cx| {
-                                    this.detail_set_page(page.saturating_sub(1), cx);
-                                });
-                            },
-                            cx,
-                        ))
-                        .child(table_page_button(
-                            "detail-page-next",
-                            CatalogIcon::ChevronRight,
-                            page + 1 < pages,
-                            move |_, cx| {
-                                next_shell.update(cx, |this, cx| {
-                                    this.detail_set_page((page + 1).min(pages - 1), cx);
-                                });
-                            },
-                            cx,
-                        ))
-                        .child(table_page_button(
-                            "detail-page-last",
-                            CatalogIcon::ChevronsRight,
-                            page + 1 < pages,
-                            move |_, cx| {
-                                last_shell.update(cx, |this, cx| {
-                                    this.detail_set_page(pages - 1, cx);
-                                });
-                            },
-                            cx,
-                        )),
-                ),
-        )
-}
-
-fn detail_table_card(view: &DetailTableView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let total_rows = view.items.len();
-    let pages = total_rows.div_ceil(10).max(1);
-    let page = view.page.min(pages - 1);
-    let start = page * 10;
-    let end = (start + 10).min(total_rows);
-    let visible = &view.items[start..end];
-    let visible_ids: Vec<String> = visible.iter().map(|item| item.id.clone()).collect();
-    let all_selected =
-        !visible.is_empty() && visible.iter().all(|item| view.selected.contains(&item.id));
-    let selected = view.selected.len();
-    let muted = cx.theme().muted_foreground;
-    let show = [
-        view.show_description,
-        view.show_category,
-        view.show_material,
-        view.show_quantity,
-        view.show_status,
-    ];
 
     div()
         .id("project-detail-table")
@@ -2525,13 +1719,7 @@ fn detail_table_card(view: &DetailTableView, cx: &App, shell: &Entity<Shell>) ->
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .child(detail_table_header(
-                    all_selected,
-                    &visible_ids,
-                    show,
-                    cx,
-                    shell,
-                ))
+                .child(TableKind::Wristbands.header(view.wristband_table, ids, cx, shell))
                 .when(total_rows == 0, |this| {
                     this.child(
                         div()
@@ -2545,11 +1733,9 @@ fn detail_table_card(view: &DetailTableView, cx: &App, shell: &Entity<Shell>) ->
                     )
                 })
                 .children(visible.iter().enumerate().map(|(ix, item)| {
-                    detail_table_row(item, view, ix + 1 == visible.len(), show, cx, shell)
+                    detail_table_row(item, view, ix + 1 == visible.len(), cx, shell)
                 }))
-                .child(detail_table_footer(
-                    selected, total_rows, page, pages, cx, shell,
-                )),
+                .child(TableKind::Wristbands.footer(view.wristband_table, total_rows, cx, shell)),
         )
 }
 
@@ -2588,19 +1774,6 @@ fn project_detail_page(
     let export_shell = shell.clone();
     let export_id = project.id.clone();
     let export_name = suggested_filename(&project.name);
-    let dview = DetailTableView {
-        page_focus: view.page_focus,
-        items: items.clone(),
-        page: view.detail_page,
-        selected: view.detail_selected,
-        columns_open: view.detail_columns_open,
-        show_description: view.detail_show_description,
-        show_category: view.detail_show_category,
-        show_material: view.detail_show_material,
-        show_quantity: view.detail_show_quantity,
-        show_status: view.detail_show_status,
-    };
-
     div()
         .id("project-detail-page")
         .flex_1()
@@ -2698,2524 +1871,40 @@ fn project_detail_page(
                             .child(error.to_owned()),
                     )
                 })
-                .child(detail_table_card(&dview, cx, shell)),
+                .child(detail_table_card(view, &items, cx, shell)),
         )
 }
 
-fn artwork_kind_label(kind: ArtworkKindDto) -> &'static str {
-    match kind {
-        ArtworkKindDto::Pdf => "PDF",
-        ArtworkKindDto::Png => "PNG",
-        ArtworkKindDto::Jpeg => "JPEG",
-    }
-}
-
-fn artwork_dimensions(
-    width_px: Option<u32>,
-    height_px: Option<u32>,
-    width_mm: Option<f64>,
-    height_mm: Option<f64>,
-) -> String {
-    if let (Some(w), Some(h)) = (width_px, height_px) {
-        format!(
-            "{} × {} px",
-            i18n::count_format(Lang::En, f64::from(w)),
-            i18n::count_format(Lang::En, f64::from(h))
-        )
-    } else if let (Some(w), Some(h)) = (width_mm, height_mm) {
-        format!(
-            "{} × {} mm",
-            i18n::format_fixed(Lang::En, w, 1),
-            i18n::format_fixed(Lang::En, h, 1)
-        )
-    } else {
-        "-".to_owned()
-    }
-}
-
-fn wristband_canvas_section(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let border = cx.theme().border;
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
-    let primary = cx.theme().primary;
-    let paper: Hsla = gpui_kit::rgb(0xffffff).into();
-    let ink: Hsla = gpui_kit::rgb(0x18181b).into();
-    let locked = view.canvas_locked;
-    let choose_shell = shell.clone();
-    let remove_shell = shell.clone();
-    let import_shell = shell.clone();
-    let cancel_shell = shell.clone();
-    let drop_shell = shell.clone();
-    let zone_choose_shell = shell.clone();
-    let fit_imported_shell = shell.clone();
-    let save_shell = shell.clone();
-    let add_toggle_shell = shell.clone();
-    let delete_shell = shell.clone();
-
-    let meta_row = |label: SharedString, value: SharedString, last: bool| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .px(px(0.))
-            .py(px(10.))
-            .when(!last, |this| this.border_b_1().border_color(border))
-            .child(
-                div()
-                    .w(px(140.))
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_sm()
-                    .text_color(fg)
-                    .child(value),
-            )
-    };
-
-    let imported_fit_group = view
-        .detail_artwork
-        .filter(|_| view.pending_artwork.is_none())
-        .map(|artwork| {
-            let fits = [
-                ArtworkFitDto::Exact,
-                ArtworkFitDto::Fill,
-                ArtworkFitDto::Fit,
-            ];
-            let fit_labels = [
-                "projects.detail.fitExact",
-                "projects.detail.fitFill",
-                "projects.detail.fitFit",
-            ];
-            let current = artwork.fit;
-            let fit_imported_shell = fit_imported_shell.clone();
-            div().cursor_pointer().child(
-                ToggleGroup::new("wristband-fit-imported")
-                    .outline()
-                    .single()
-                    .segmented()
-                    .small()
-                    .h(px(28.))
-                    .w(px(168.))
-                    .cursor_pointer()
-                    .children((0..3).map(move |ix| {
-                        let toggle_enabled = current != ArtworkFitDto::Exact && ix > 0;
-                        Toggle::new(("wristband-fit-imported-option", ix))
-                            .flex_1()
-                            .h(px(28.))
-                            .label(control_label(fit_labels[ix]))
-                            .checked(current == fits[ix])
-                            .disabled(!toggle_enabled)
-                            .when(toggle_enabled, |this| this.cursor_pointer())
-                            .when(ix == 0, |this| this.rounded_tl(px(6.)).rounded_bl(px(6.)))
-                            .when(ix == 2, |this| this.rounded_tr(px(6.)).rounded_br(px(6.)))
-                    }))
-                    .on_click(move |states, _, cx| {
-                        if let Some(ix) = states.iter().position(|state| *state) {
-                            let fit = fits[ix];
-                            fit_imported_shell
-                                .update(cx, |this, cx| this.set_imported_fit(fit, cx));
-                        }
-                    }),
-            )
-        });
-
-    let mut header_actions = div().flex().items_center().gap(px(8.));
-    if view.pending_artwork.is_none() {
-        if let Some(group) = imported_fit_group {
-            header_actions = header_actions.child(group);
-        }
-        header_actions = header_actions.child(
-            Button::new("wristband-artwork-choose")
-                .outline()
-                .small()
-                .h(px(28.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .icon(CatalogIcon::FileUp)
-                .label(control_label(if view.detail_artwork.is_some() {
-                    "projects.detail.changeFile"
-                } else {
-                    "projects.detail.chooseFile"
-                }))
-                .on_click(move |_, _, cx| {
-                    choose_shell.update(cx, |this, cx| this.choose_artwork_file(cx));
-                }),
-        );
-        if view.detail_artwork.is_some() {
-            header_actions = header_actions.child(
-                Button::new("wristband-artwork-remove")
-                    .danger()
-                    .outline()
-                    .small()
-                    .h(px(28.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .icon(CatalogIcon::Trash)
-                    .label(control_label("projects.detail.removeArtwork"))
-                    .on_click(move |_, _, cx| {
-                        remove_shell.update(cx, |this, cx| this.remove_artwork(cx));
-                    }),
-            );
-        }
-    }
-    header_actions = header_actions.child(
-        Button::new("wristband-canvas-save")
-            .primary()
-            .small()
-            .h(px(28.))
-            .rounded(px(6.))
-            .when(!locked && view.canvas_dirty, |this| this.cursor_pointer())
-            .label(control_label("canvas.saveLayout"))
-            .disabled(locked || !view.canvas_dirty)
-            .on_click(move |_, _, cx| {
-                save_shell.update(cx, |this, cx| this.save_canvas_layout(cx));
-            }),
-    );
-    let pending_controls = if let Some(pending) = view.pending_artwork {
-        let fits = [
-            ArtworkFitDto::Exact,
-            ArtworkFitDto::Fill,
-            ArtworkFitDto::Fit,
-        ];
-        let fit_labels = [
-            "projects.detail.fitExact",
-            "projects.detail.fitFill",
-            "projects.detail.fitFit",
-        ];
-        let fit_enabled = [pending.info.exact, true, true];
-        let fit_group_shell = shell.clone();
-        let fit_group = div().cursor_pointer().w_full().child(
-            ToggleGroup::new("wristband-fit")
-                .outline()
-                .single()
-                .segmented()
-                .small()
-                .h(px(28.))
-                .cursor_pointer()
-                .w_full()
-                .children((0..3).map(|ix| {
-                    Toggle::new(("wristband-fit-option", ix))
-                        .flex_1()
-                        .h(px(28.))
-                        .label(control_label(fit_labels[ix]))
-                        .checked(view.pending_fit == fits[ix])
-                        .disabled(!fit_enabled[ix])
-                        .when(fit_enabled[ix], |this| this.cursor_pointer())
-                        .when(ix == 0, |this| this.rounded_tl(px(6.)).rounded_bl(px(6.)))
-                        .when(ix == 2, |this| this.rounded_tr(px(6.)).rounded_br(px(6.)))
-                }))
-                .on_click(move |states, _, cx| {
-                    if let Some(ix) = states.iter().position(|state| *state) {
-                        let fit = fits[ix];
-                        fit_group_shell.update(cx, |this, cx| this.set_pending_fit(fit, cx));
-                    }
-                }),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(SharedString::from(pending.info.file_name.clone())),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "{} · {}",
-                        artwork_kind_label(pending.info.kind),
-                        artwork_dimensions(
-                            pending.info.width_px,
-                            pending.info.height_px,
-                            pending.info.width_mm,
-                            pending.info.height_mm,
-                        )
-                    ))),
-            )
-            .child(fit_group)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("wristband-artwork-cancel")
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("common.cancel"))
-                            .on_click(move |_, _, cx| {
-                                cancel_shell.update(cx, |this, cx| this.cancel_pending_artwork(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("wristband-artwork-import")
-                            .primary()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("projects.detail.import"))
-                            .on_click(move |_, _, cx| {
-                                import_shell.update(cx, |this, cx| {
-                                    this.confirm_import_artwork(cx);
-                                });
-                            }),
-                    ),
-            )
-    } else {
-        div()
-    };
-
-    let (vw, vh) = match &*view.canvas_viewport_bounds.borrow() {
-        Some(bounds) => (f64::from(bounds.size.width), f64::from(bounds.size.height)),
-        None => (1200.0, CANVAS_VIEWPORT_H),
-    };
-    let fit_w = (vw - CANVAS_FIT_PAD).max(200.0);
-    let strip_w = fit_w * view.canvas_zoom;
-    let strip_h = strip_w * 20.0 / 225.0;
-    let strip_left = (vw - strip_w) / 2.0 + view.canvas_pan.0;
-    let strip_top = (vh - strip_h) / 2.0 + view.canvas_pan.1;
-    let show_strip = view.pending_artwork.is_some() || view.canvas_preview.is_some();
-    let zoom_pct = (strip_w / CANVAS_ACTUAL_WIDTH_PX * 100.0).round() as i64;
-    let viewport_cell = view.canvas_viewport_bounds.clone();
-    let editor_cell = view.canvas_editor_bounds.clone();
-    let canvas_tool = view.canvas_tool;
-    let tool_select_shell = shell.clone();
-    let tool_hand_shell = shell.clone();
-    let zoom_out_shell = shell.clone();
-    let zoom_in_shell = shell.clone();
-    let fit_view_shell = shell.clone();
-    let actual_view_shell = shell.clone();
-    let viewport_shell = shell.clone();
-    let ctx_shell = shell.clone();
-    let wheel_shell = shell.clone();
-
-    let toolbar = div()
+fn detail_value(
+    cx: &App,
+    label: SharedString,
+    value: SharedString,
+    last: bool,
+) -> impl IntoElement {
+    div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .w_full()
-        .child(
-            Button::new("canvas-tool-select")
-                .small()
-                .h(px(28.))
-                .w(px(28.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(view.canvas_tool == CanvasTool::Select, |this| {
-                    this.primary()
-                })
-                .when(view.canvas_tool != CanvasTool::Select, |this| {
-                    this.outline()
-                })
-                .icon(CatalogIcon::MousePointer2)
-                .on_click(move |_, _, cx| {
-                    tool_select_shell
-                        .update(cx, |this, cx| this.set_canvas_tool(CanvasTool::Select, cx));
-                }),
-        )
-        .child(
-            Button::new("canvas-tool-hand")
-                .small()
-                .h(px(28.))
-                .w(px(28.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(view.canvas_tool == CanvasTool::Hand, |this| this.primary())
-                .when(view.canvas_tool != CanvasTool::Hand, |this| this.outline())
-                .icon(CatalogIcon::Hand)
-                .on_click(move |_, _, cx| {
-                    tool_hand_shell
-                        .update(cx, |this, cx| this.set_canvas_tool(CanvasTool::Hand, cx));
-                }),
-        )
-        .child(div().flex_1())
-        .child(
-            Button::new("canvas-zoom-out")
-                .outline()
-                .small()
-                .h(px(28.))
-                .w(px(28.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .icon(CatalogIcon::Minus)
-                .on_click(move |_, _, cx| {
-                    zoom_out_shell.update(cx, |this, cx| this.zoom_canvas_by(1.0 / 1.25, cx));
-                }),
-        )
-        .child(
-            div()
-                .w(px(52.))
-                .text_center()
-                .text_sm()
-                .text_color(fg)
-                .child(SharedString::from(format!("{zoom_pct}%"))),
-        )
-        .child(
-            Button::new("canvas-zoom-in")
-                .outline()
-                .small()
-                .h(px(28.))
-                .w(px(28.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .icon(CatalogIcon::Plus)
-                .on_click(move |_, _, cx| {
-                    zoom_in_shell.update(cx, |this, cx| this.zoom_canvas_by(1.25, cx));
-                }),
-        )
-        .child(
-            Button::new("canvas-fit-view")
-                .outline()
-                .small()
-                .h(px(28.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .label(control_label("canvas.fitView"))
-                .on_click(move |_, _, cx| {
-                    fit_view_shell.update(cx, |this, cx| this.fit_canvas_view(cx));
-                }),
-        )
-        .child(
-            Button::new("canvas-actual-size")
-                .outline()
-                .small()
-                .h(px(28.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .label(SharedString::from("100%"))
-                .on_click(move |_, _, cx| {
-                    actual_view_shell.update(cx, |this, cx| this.actual_canvas_view(cx));
-                }),
-        );
-
-    let rulers = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(20.))
-                .bg(cx.theme().background)
-                .border_b_1()
-                .border_color(border)
-                .children((0..=9).map(|i| {
-                    let mm = i as f64 * 25.0;
-                    let x = strip_left + mm * strip_w / 225.0;
-                    div()
-                        .absolute()
-                        .left(px(x as f32))
-                        .top_0()
-                        .w(px(1.))
-                        .h(if i % 2 == 0 { px(10.) } else { px(6.) })
-                        .bg(border)
-                }))
-                .children((0..=9).filter(|i| i % 2 == 0 || *i == 9).map(|i| {
-                    let mm = i as f64 * 25.0;
-                    let x = strip_left + mm * strip_w / 225.0;
-                    div()
-                        .absolute()
-                        .left(px((x + 3.0) as f32))
-                        .top(px(9.))
-                        .text_xs()
-                        .text_color(muted)
-                        .child(SharedString::from(format!("{}", mm as i64)))
-                })),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(px(20.))
-                .bg(cx.theme().background)
-                .border_r_1()
-                .border_color(border)
-                .children((0..=4).map(|i| {
-                    let mm = i as f64 * 5.0;
-                    let y = strip_top + mm * strip_w / 225.0;
-                    div()
-                        .absolute()
-                        .top(px(y as f32))
-                        .left_0()
-                        .h(px(1.))
-                        .w(if i % 2 == 0 { px(10.) } else { px(6.) })
-                        .bg(border)
-                })),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(20.))
-                .h(px(20.))
-                .bg(cx.theme().background)
-                .border_r_1()
-                .border_b_1()
-                .border_color(border),
-        );
-
-    let hover_bg = cx.theme().secondary_hover;
-    let canvas_content = if let Some(pending) = view.pending_artwork {
-        if let Some(image) = &pending.image {
-            div()
-                .id("wristband-canvas-pending")
-                .absolute()
-                .left(px(strip_left as f32))
-                .top(px(strip_top as f32))
-                .w(px(strip_w as f32))
-                .h(px(strip_h as f32))
-                .bg(paper)
-                .shadow_md()
-                .overflow_hidden()
-                .child(
-                    img(ImageSource::Image(image.clone()))
-                        .w_full()
-                        .h_full()
-                        .object_fit(match view.pending_fit {
-                            ArtworkFitDto::Exact => ObjectFit::Fill,
-                            ArtworkFitDto::Fill => ObjectFit::Cover,
-                            ArtworkFitDto::Fit => ObjectFit::Contain,
-                        }),
-                )
-        } else {
-            div()
-                .id("wristband-canvas-pending")
-                .absolute()
-                .left(px(strip_left as f32))
-                .top(px(strip_top as f32))
-                .w(px(strip_w as f32))
-                .h(px(strip_h as f32))
-                .rounded(px(4.))
-                .bg(paper)
-                .shadow_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ink)
-                        .child(SharedString::from(pending.info.file_name.clone())),
-                )
-        }
-    } else if let Some(image) = view.canvas_preview {
-        let bounds_cell = view.canvas_bounds.clone();
-        let selected_group = view
-            .canvas_selected
-            .and_then(|ix| view.canvas_elements.get(ix))
-            .and_then(|element| element.group.clone());
-        div()
-            .id("wristband-canvas-strip")
-            .absolute()
-            .left(px(strip_left as f32))
-            .top(px(strip_top as f32))
-            .w(px(strip_w as f32))
-            .h(px(strip_h as f32))
-            .bg(paper)
-            .shadow_md()
-            .overflow_hidden()
-            .on_prepaint(move |bounds, _, _| {
-                *bounds_cell.borrow_mut() = Some(bounds);
-            })
-            .child(
-                img(ImageSource::Image(image.clone()))
-                    .w_full()
-                    .h_full()
-                    .object_fit(ObjectFit::Fill),
-            )
-            .children(
-                view.canvas_elements
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, element)| {
-                        let selected = view.canvas_selected == Some(ix)
-                            || (selected_group.is_some() && element.group == selected_group);
-                        let drag_shell = shell.clone();
-                        let select_shell = shell.clone();
-                        let ctx_shell = shell.clone();
-                        div()
-                            .id(("canvas-element", ix))
-                            .role(gpui_kit::Role::Button)
-                            .aria_label(SharedString::from(element.column.clone()))
-                            .absolute()
-                            .left(relative((element.x_mm / 225.0) as f32))
-                            .top(relative((element.y_mm / 20.0) as f32))
-                            .w(relative((element.width_mm / 225.0) as f32))
-                            .h(relative((element.height_mm / 20.0) as f32))
-                            .border_1()
-                            .border_color(if selected {
-                                primary
-                            } else {
-                                cx.theme().transparent
-                            })
-                            .bg(if selected {
-                                primary.opacity(0.12)
-                            } else {
-                                cx.theme().transparent
-                            })
-                            .when(!locked && view.canvas_tool == CanvasTool::Select, |this| {
-                                this.cursor_pointer()
-                            })
-                            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                if canvas_tool == CanvasTool::Hand {
-                                    drag_shell.update(cx, |this, cx| {
-                                        this.begin_canvas_pan(event.position, cx);
-                                    });
-                                } else {
-                                    drag_shell.update(cx, |this, cx| {
-                                        this.begin_canvas_drag(ix, event.position, window, cx);
-                                    });
-                                }
-                            })
-                            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                ctx_shell.update(cx, |this, cx| {
-                                    this.open_canvas_context(Some(ix), event.position, window, cx);
-                                });
-                            })
-                            .on_click(move |_, window, cx| {
-                                select_shell.update(cx, |this, cx| {
-                                    this.select_canvas_element(ix, window, cx);
-                                });
-                            })
-                    }),
-            )
-    } else {
-        div()
-            .id("wristband-canvas-empty")
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .w_full()
-            .h_full()
-            .child(
-                Icon::new(CatalogIcon::ImagePlus)
-                    .size(px(28.))
-                    .text_color(muted),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child(control_label("projects.detail.dropArtwork")),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(control_label("projects.detail.or")),
-            )
-            .child(
-                div()
-                    .id("wristband-artwork-choose-zone")
-                    .role(gpui_kit::Role::Button)
-                    .aria_label(control_label("projects.detail.chooseFile"))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(28.))
-                    .px(px(10.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(cx.theme().background)
-                    .cursor_pointer()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .hover(move |style| style.bg(hover_bg))
-                    .on_click(move |_, _, cx| {
-                        zone_choose_shell.update(cx, |this, cx| this.choose_artwork_file(cx));
-                    })
-                    .child(Icon::new(CatalogIcon::FileUp).xsmall().cursor_pointer())
-                    .child(control_label("projects.detail.chooseFile")),
-            )
-    };
-
-    let meta_rows = if let Some(artwork) = view.detail_artwork {
-        div()
-            .flex()
-            .flex_col()
-            .child(meta_row(
-                control_label("projects.detail.fileSize"),
-                SharedString::from(format!(
-                    "{} B",
-                    i18n::count_format(Lang::En, f64::from(artwork.byte_size))
-                )),
-                false,
-            ))
-            .child(meta_row(
-                control_label("projects.detail.dimensions"),
-                SharedString::from(artwork_dimensions(
-                    artwork.width_px,
-                    artwork.height_px,
-                    artwork.width_mm,
-                    artwork.height_mm,
-                )),
-                false,
-            ))
-            .child(meta_row(
-                control_label("projects.detail.importedAt"),
-                i18n::day_month(artwork.imported_at_ms, Lang::En).into(),
-                false,
-            ))
-            .child(meta_row(
-                SharedString::from(artwork_kind_label(artwork.kind)),
-                SharedString::from(artwork.file_name.clone()),
-                true,
-            ))
-    } else {
-        div()
-    };
-
-    let field = |label: SharedString, input: &Entity<InputState>| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(div().text_xs().text_color(muted).child(label))
-            .child(
-                div()
-                    .w(px(90.))
-                    .h(px(28.))
-                    .flex_shrink_0()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(cx.theme().background)
-                    .child(
-                        Input::new(input)
-                            .small()
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .disabled(locked),
-                    ),
-            )
-    };
-
-    let has_columns = view
-        .detail_data
-        .map(|data| !data.columns.is_empty())
-        .unwrap_or(false);
-    let elements_bar = div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .w_full()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
-                .w_full()
-                .children(
-                    view.canvas_elements
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, element)| {
-                            let chip_shell = shell.clone();
-                            let selected = view.canvas_selected == Some(ix);
-                            let button = Button::new(("canvas-element-chip", ix))
-                                .small()
-                                .h(px(28.))
-                                .rounded(px(6.))
-                                .when(!locked, |this| this.cursor_pointer())
-                                .label(i18n::translate(
-                                    Lang::En,
-                                    "print.canvasItem",
-                                    &[
-                                        ("index", i18n::P::N((ix + 1) as f64)),
-                                        ("column", i18n::P::S(&element.column)),
-                                        (
-                                            "kind",
-                                            i18n::P::S(&control_label(match element.kind {
-                                                ElementKindDto::Qr { .. } => "print.qr",
-                                                ElementKindDto::Text { .. } => "print.text",
-                                            })),
-                                        ),
-                                    ],
-                                ))
-                                .disabled(locked)
-                                .on_click(move |_, window, cx| {
-                                    chip_shell.update(cx, |this, cx| {
-                                        this.select_canvas_element(ix, window, cx);
-                                    });
-                                });
-                            if selected {
-                                button.primary()
-                            } else {
-                                button.outline()
-                            }
-                        }),
-                )
-                .when(view.canvas_elements.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(control_label("canvas.noObjects")),
-                    )
-                })
-                .child(
-                    div()
-                        .relative()
-                        .child(
-                            div()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    Button::new("canvas-add-element")
-                                        .outline()
-                                        .small()
-                                        .h(px(28.))
-                                        .rounded(px(6.))
-                                        .when(!locked && view.canvas_elements.len() < 20, |this| {
-                                            this.cursor_pointer()
-                                        })
-                                        .icon(CatalogIcon::Plus)
-                                        .label(control_label("canvas.add"))
-                                        .disabled(locked || view.canvas_elements.len() >= 20)
-                                        .on_click(move |_, _, cx| {
-                                            add_toggle_shell
-                                                .update(cx, |this, cx| this.toggle_canvas_add(cx));
-                                        }),
-                                ),
-                        )
-                        .when(view.canvas_add_open && !locked, |this| {
-                            this.child(
-                                deferred(fade_in(
-                                    div()
-                                        .id("canvas-add-menu")
-                                        .occlude()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .absolute()
-                                        .top(px(34.))
-                                        .left_0()
-                                        .w(px(220.))
-                                        .rounded(cx.theme().radius)
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(cx.theme().popover)
-                                        .p_1()
-                                        .flex()
-                                        .flex_col()
-                                        .children(
-                                            view.detail_data
-                                                .map(|data| data.columns.as_slice())
-                                                .unwrap_or(&[])
-                                                .iter()
-                                                .map(|column| {
-                                                    let name = &column.name;
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .truncate()
-                                                                .child(name.clone()),
-                                                        )
-                                                        .children(
-                                                            [
-                                                                (
-                                                                    PresetDto::StaticText,
-                                                                    "print.text",
-                                                                ),
-                                                                (PresetDto::QrPanel, "print.qr"),
-                                                            ]
-                                                            .into_iter()
-                                                            .map(|(preset, key)| {
-                                                                let shell = shell.clone();
-                                                                let name = name.clone();
-                                                                Button::new(SharedString::from(
-                                                                    format!(
-                                                                        "canvas-add-{key}-{name}"
-                                                                    ),
-                                                                ))
-                                                                .small()
-                                                                .ghost()
-                                                                .label(control_label(key))
-                                                                .on_click(move |_, window, cx| {
-                                                                    shell.update(cx, |this, cx| {
-                                                                        this.add_canvas_element(
-                                                                            name.clone(),
-                                                                            preset,
-                                                                            window,
-                                                                            cx,
-                                                                        )
-                                                                    })
-                                                                })
-                                                            }),
-                                                        )
-                                                }),
-                                        ),
-                                    "canvas-add-menu-fade",
-                                ))
-                                .with_priority(2),
-                            )
-                        }),
-                )
-                .when(view.canvas_selected.is_some(), |this| {
-                    this.child(
-                        Button::new("canvas-delete-element")
-                            .danger()
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .when(!locked, |this| this.cursor_pointer())
-                            .icon(CatalogIcon::Trash)
-                            .label(control_label("projects.table.delete"))
-                            .disabled(locked)
-                            .on_click(move |_, window, cx| {
-                                delete_shell.update(cx, |this, cx| {
-                                    this.delete_canvas_element(window, cx);
-                                });
-                            }),
-                    )
-                }),
-        )
-        .when(view.canvas_selected.is_some() && !locked, |this| {
-            this.child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(px(12.))
-                    .child(field(control_label("canvas.offsetX"), view.canvas_x_input))
-                    .child(field(control_label("canvas.offsetY"), view.canvas_y_input))
-                    .child(field(control_label("canvas.width"), view.canvas_w_input)),
-            )
-        })
-        .when(!view.canvas_problems.is_empty(), |this| {
-            this.child(div().flex().flex_col().gap(px(2.)).children(
-                view.canvas_problems.iter().take(3).map(|problem| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(i18n::translate_message(
-                            problem,
-                            Lang::En,
-                        )))
-                }),
-            ))
-        });
-
-    div()
-        .id("wristband-canvas-editor")
-        .relative()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .w_full()
-        .on_prepaint(move |bounds, _, _| {
-            *editor_cell.borrow_mut() = Some(bounds);
-        })
-        .on_drop::<ExternalPaths>(move |paths, _, cx| {
-            if let Some(path) = paths.0.first() {
-                let path = path.to_string_lossy().into_owned();
-                drop_shell.update(cx, |this, cx| this.handle_artwork_path(path, cx));
-            }
+        .gap_4()
+        .py(gpui_kit::rems(0.625))
+        .text_sm()
+        .when(!last, |row| {
+            row.border_b_1().border_color(cx.theme().border)
         })
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(control_label("canvas.canvas")),
-                )
-                .child(header_actions),
+                .w(gpui_kit::rems(8.75))
+                .flex_shrink_0()
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
         )
-        .when(view.artwork_error.is_some(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(control_label(
-                        view.artwork_error.expect("artwork error present"),
-                    )),
-            )
-        })
-        .when(view.canvas_error.is_some(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(SharedString::from(
-                        view.canvas_error.expect("canvas error present").to_owned(),
-                    )),
-            )
-        })
-        .child(toolbar)
         .child(
             div()
-                .id("wristband-canvas-viewport")
-                .relative()
-                .w_full()
-                .h(px(CANVAS_VIEWPORT_H as f32))
-                .overflow_hidden()
-                .bg(cx.theme().secondary)
-                .cursor(if view.canvas_panning {
-                    CursorStyle::ClosedHand
-                } else if canvas_tool == CanvasTool::Hand {
-                    CursorStyle::OpenHand
-                } else {
-                    CursorStyle::Arrow
-                })
-                .on_prepaint(move |bounds, _, _| {
-                    *viewport_cell.borrow_mut() = Some(bounds);
-                })
-                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    window.prevent_default();
-                    if canvas_tool == CanvasTool::Hand {
-                        let position = event.position;
-                        viewport_shell.update(cx, |this, cx| {
-                            this.begin_canvas_pan(position, cx);
-                        });
-                    } else {
-                        viewport_shell.update(cx, |this, cx| {
-                            this.deselect_canvas(window, cx);
-                        });
-                    }
-                })
-                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    ctx_shell.update(cx, |this, cx| {
-                        this.open_canvas_context(None, event.position, window, cx);
-                    });
-                })
-                .on_scroll(move |event, _window, cx| {
-                    let (dx, dy) = match event.delta {
-                        ScrollDelta::Pixels(point) => (f64::from(point.x), f64::from(point.y)),
-                        ScrollDelta::Lines(point) => {
-                            (f64::from(point.x) * 32.0, f64::from(point.y) * 32.0)
-                        }
-                    };
-                    if event.modifiers.control || event.modifiers.platform {
-                        let factor = if dy < 0.0 { 1.1 } else { 1.0 / 1.1 };
-                        let position = event.position;
-                        wheel_shell.update(cx, |this, cx| {
-                            this.canvas_zoom_at(position, factor, cx);
-                        });
-                        cx.stop_propagation();
-                    } else if event.modifiers.shift {
-                        let delta = if dx != 0.0 { dx } else { dy };
-                        wheel_shell.update(cx, |this, cx| {
-                            this.pan_canvas_by(delta, 0.0, cx);
-                        });
-                        cx.stop_propagation();
-                    }
-                })
-                .when(show_strip, |this| this.child(rulers))
-                .child(canvas_content),
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(cx.theme().foreground)
+                .child(value),
         )
-        .when(view.pending_artwork.is_some(), |this| {
-            this.child(pending_controls)
-        })
-        .when(
-            view.detail_artwork.is_some() && view.pending_artwork.is_none(),
-            |this| this.child(meta_rows),
-        )
-        .when(has_columns && view.pending_artwork.is_none(), |this| {
-            this.child(elements_bar)
-        })
-        .when(view.canvas_context.is_some(), |this| {
-            let ctx = view.canvas_context.expect("canvas context present");
-            let mut items: Vec<gpui_kit::AnyElement> = Vec::new();
-            if let Some(ix) = ctx.element {
-                let to_front_shell = shell.clone();
-                items.push(
-                    div()
-                        .id(("canvas-context-to-front", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.toFront"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            to_front_shell.update(cx, |this, cx| {
-                                this.send_canvas_element_to(ix, true, cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.toFront"))
-                        .into_any_element(),
-                );
-                let forward_shell = shell.clone();
-                items.push(
-                    div()
-                        .id(("canvas-context-forward", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.forward"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            forward_shell.update(cx, |this, cx| {
-                                this.move_canvas_element(ix, true, cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.forward"))
-                        .into_any_element(),
-                );
-                let backward_shell = shell.clone();
-                items.push(
-                    div()
-                        .id(("canvas-context-backward", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.backward"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            backward_shell.update(cx, |this, cx| {
-                                this.move_canvas_element(ix, false, cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.backward"))
-                        .into_any_element(),
-                );
-                let to_back_shell = shell.clone();
-                items.push(
-                    div()
-                        .id(("canvas-context-to-back", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.toBack"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            to_back_shell.update(cx, |this, cx| {
-                                this.send_canvas_element_to(ix, false, cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.toBack"))
-                        .into_any_element(),
-                );
-                let duplicate_shell = shell.clone();
-                items.push(
-                    div()
-                        .id(("canvas-context-duplicate", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.duplicate"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
-                            duplicate_shell.update(cx, |this, cx| {
-                                this.duplicate_canvas_element(ix, window, cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.duplicate"))
-                        .into_any_element(),
-                );
-                items.push(Separator::horizontal().my(px(4.)).into_any_element());
-                let delete_shell = shell.clone();
-                items.push(
-                    div()
-                        .id(("canvas-context-delete", ix))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("projects.table.delete"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
-                            delete_shell.update(cx, |this, cx| {
-                                this.delete_canvas_element(window, cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("projects.table.delete"))
-                        .into_any_element(),
-                );
-            } else {
-                let fit_shell = shell.clone();
-                items.push(
-                    div()
-                        .id("canvas-context-fit")
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.fitView"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            fit_shell.update(cx, |this, cx| {
-                                this.fit_canvas_view(cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.fitView"))
-                        .into_any_element(),
-                );
-                let actual_shell = shell.clone();
-                items.push(
-                    div()
-                        .id("canvas-context-actual")
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.actualSize"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            actual_shell.update(cx, |this, cx| {
-                                this.actual_canvas_view(cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.actualSize"))
-                        .into_any_element(),
-                );
-                items.push(Separator::horizontal().my(px(4.)).into_any_element());
-                let add_shell = shell.clone();
-                items.push(
-                    div()
-                        .id("canvas-context-add")
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("canvas.add"))
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            add_shell.update(cx, |this, cx| {
-                                this.toggle_canvas_add(cx);
-                                this.close_canvas_context(cx);
-                            });
-                        })
-                        .child(control_label("canvas.add"))
-                        .into_any_element(),
-                );
-            }
-            this.child(
-                div()
-                    .absolute()
-                    .left(px(ctx.x))
-                    .top(px(ctx.y))
-                    .w(px(190.))
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(border)
-                    .bg(cx.theme().popover)
-                    .p_1()
-                    .flex_col()
-                    .shadow_md()
-                    .children(items),
-            )
-        })
-}
-
-fn wristband_artwork_step(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let border = cx.theme().border;
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
-    let paper: Hsla = gpui_kit::rgb(0xffffff).into();
-    let ink: Hsla = gpui_kit::rgb(0x18181b).into();
-    let hover_bg = cx.theme().secondary_hover;
-    let choose_shell = shell.clone();
-    let zone_choose_shell = shell.clone();
-    let remove_shell = shell.clone();
-    let import_shell = shell.clone();
-    let cancel_shell = shell.clone();
-    let drop_shell = shell.clone();
-
-    let body = if let Some(pending) = view.pending_artwork {
-        let fits = [
-            ArtworkFitDto::Exact,
-            ArtworkFitDto::Fill,
-            ArtworkFitDto::Fit,
-        ];
-        let fit_labels = [
-            "projects.detail.fitExact",
-            "projects.detail.fitFill",
-            "projects.detail.fitFit",
-        ];
-        let fit_enabled = [pending.info.exact, true, true];
-        let fit_group_shell = shell.clone();
-        let fit_group = div().cursor_pointer().w_full().child(
-            ToggleGroup::new("wristband-fit")
-                .outline()
-                .single()
-                .segmented()
-                .small()
-                .h(px(28.))
-                .cursor_pointer()
-                .w_full()
-                .children((0..3).map(|ix| {
-                    Toggle::new(("wristband-fit-option", ix))
-                        .flex_1()
-                        .h(px(28.))
-                        .label(control_label(fit_labels[ix]))
-                        .checked(view.pending_fit == fits[ix])
-                        .disabled(!fit_enabled[ix])
-                        .when(fit_enabled[ix], |this| this.cursor_pointer())
-                        .when(ix == 0, |this| this.rounded_tl(px(6.)).rounded_bl(px(6.)))
-                        .when(ix == 2, |this| this.rounded_tr(px(6.)).rounded_br(px(6.)))
-                }))
-                .on_click(move |states, _, cx| {
-                    if let Some(ix) = states.iter().position(|state| *state) {
-                        let fit = fits[ix];
-                        fit_group_shell.update(cx, |this, cx| this.set_pending_fit(fit, cx));
-                    }
-                }),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .w_full()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(160.))
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(border)
-                    .bg(cx.theme().secondary)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(px(16.))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(900.))
-                            .h(px(80.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(paper)
-                            .shadow_md()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(match &pending.image {
-                                Some(image) => img(ImageSource::Image(image.clone()))
-                                    .w_full()
-                                    .h_full()
-                                    .object_fit(match view.pending_fit {
-                                        ArtworkFitDto::Exact => ObjectFit::Fill,
-                                        ArtworkFitDto::Fill => ObjectFit::Cover,
-                                        ArtworkFitDto::Fit => ObjectFit::Contain,
-                                    })
-                                    .into_any_element(),
-                                None => div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ink)
-                                    .child(SharedString::from(pending.info.file_name.clone()))
-                                    .into_any_element(),
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(SharedString::from(pending.info.file_name.clone())),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "{} · {}",
-                        artwork_kind_label(pending.info.kind),
-                        artwork_dimensions(
-                            pending.info.width_px,
-                            pending.info.height_px,
-                            pending.info.width_mm,
-                            pending.info.height_mm,
-                        )
-                    ))),
-            )
-            .child(fit_group)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("wristband-artwork-cancel")
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("common.cancel"))
-                            .on_click(move |_, _, cx| {
-                                cancel_shell.update(cx, |this, cx| this.cancel_pending_artwork(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("wristband-artwork-import")
-                            .primary()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("projects.detail.import"))
-                            .on_click(move |_, _, cx| {
-                                import_shell.update(cx, |this, cx| {
-                                    this.confirm_import_artwork(cx);
-                                });
-                            }),
-                    ),
-            )
-    } else if let Some(artwork) = view.detail_artwork {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .w_full()
-            .when(view.canvas_preview.is_some(), |this| {
-                this.child(
-                    div()
-                        .w_full()
-                        .h(px(160.))
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(border)
-                        .bg(cx.theme().secondary)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(16.))
-                        .child(
-                            div()
-                                .w_full()
-                                .max_w(px(900.))
-                                .h(px(80.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(paper)
-                                .shadow_md()
-                                .overflow_hidden()
-                                .child(
-                                    img(ImageSource::Image(
-                                        view.canvas_preview
-                                            .expect("canvas preview present")
-                                            .clone(),
-                                    ))
-                                    .w_full()
-                                    .h_full()
-                                    .object_fit(ObjectFit::Fill),
-                                ),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(SharedString::from(artwork.file_name.clone())),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "{} · {} · {} B",
-                        artwork_kind_label(artwork.kind),
-                        artwork_dimensions(
-                            artwork.width_px,
-                            artwork.height_px,
-                            artwork.width_mm,
-                            artwork.height_mm,
-                        ),
-                        i18n::count_format(Lang::En, f64::from(artwork.byte_size))
-                    ))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("wristband-artwork-change")
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .icon(CatalogIcon::FileUp)
-                            .label(control_label("projects.detail.changeFile"))
-                            .on_click(move |_, _, cx| {
-                                choose_shell.update(cx, |this, cx| this.choose_artwork_file(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("wristband-artwork-remove")
-                            .danger()
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .icon(CatalogIcon::Trash)
-                            .label(control_label("projects.detail.removeArtwork"))
-                            .on_click(move |_, _, cx| {
-                                remove_shell.update(cx, |this, cx| this.remove_artwork(cx));
-                            }),
-                    ),
-            )
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .w_full()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(border)
-            .bg(cx.theme().secondary)
-            .py(px(48.))
-            .child(
-                Icon::new(CatalogIcon::ImagePlus)
-                    .size(px(28.))
-                    .text_color(muted),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child(control_label("projects.detail.dropArtwork")),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(control_label("projects.detail.or")),
-            )
-            .child(
-                div()
-                    .id("wristband-artwork-choose-zone")
-                    .role(gpui_kit::Role::Button)
-                    .aria_label(control_label("projects.detail.chooseFile"))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(28.))
-                    .px(px(10.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(cx.theme().background)
-                    .cursor_pointer()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .hover(move |style| style.bg(hover_bg))
-                    .on_click(move |_, _, cx| {
-                        zone_choose_shell.update(cx, |this, cx| this.choose_artwork_file(cx));
-                    })
-                    .child(Icon::new(CatalogIcon::FileUp).xsmall().cursor_pointer())
-                    .child(control_label("projects.detail.chooseFile")),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(control_label("projects.detail.artworkFormats")),
-            )
-    };
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .w_full()
-        .on_drop::<ExternalPaths>(move |paths, _, cx| {
-            if let Some(path) = paths.0.first() {
-                let path = path.to_string_lossy().into_owned();
-                drop_shell.update(cx, |this, cx| this.handle_artwork_path(path, cx));
-            }
-        })
-        .when(view.artwork_error.is_some(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(control_label(
-                        view.artwork_error.expect("artwork error present"),
-                    )),
-            )
-        })
-        .child(body)
-}
-
-fn wristband_merge_step(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let border = cx.theme().border;
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
-    let merge_shell = shell.clone();
-    let reprint_shell = shell.clone();
-    let reprint_sheets = view.merge_plan.and_then(|plan| plan.reprint_sheets);
-    let ready = view.merge_plan.is_some_and(|p| p.missing_input.is_none())
-        && view.merge_problems.is_empty()
-        && view.merge_preview.is_some()
-        && !view.print_busy;
-
-    let summary_row = |label: SharedString, value: SharedString, last: bool| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .py(px(10.))
-            .when(!last, |this| this.border_b_1().border_color(border))
-            .child(
-                div()
-                    .w(px(140.))
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_sm()
-                    .text_color(fg)
-                    .child(value),
-            )
-    };
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .w_full()
-        .child(
-            div()
-                .w_full()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(border)
-                .bg(cx.theme().secondary)
-                .p(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(view.merge_preview.is_some(), |this| {
-                    this.child(
-                        img(ImageSource::Image(
-                            view.merge_preview.expect("merge preview present").clone(),
-                        ))
-                        .w_full(),
-                    )
-                })
-                .when(view.merge_preview.is_none(), |this| {
-                    this.child(
-                        div()
-                            .py(px(48.))
-                            .text_sm()
-                            .text_color(cx.theme().secondary_foreground)
-                            .child(control_label(
-                                view.merge_plan
-                                    .and_then(|p| p.missing_input)
-                                    .unwrap_or("canvas.needsTitle"),
-                            )),
-                    )
-                }),
-        )
-        .when(view.merge_plan.is_some(), |this| {
-            let plan = view.merge_plan.expect("merge plan present");
-            this.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .child(summary_row(
-                        control_label("canvas.rows"),
-                        SharedString::from(i18n::count_format(Lang::En, f64::from(plan.row_count))),
-                        false,
-                    ))
-                    .child(summary_row(
-                        control_label("canvas.sheets"),
-                        SharedString::from(i18n::count_format(
-                            Lang::En,
-                            f64::from(plan.sheets_all),
-                        )),
-                        false,
-                    ))
-                    .child(summary_row(
-                        control_label("print.pdf"),
-                        SharedString::from(format!("{}.pdf", plan.file_base)),
-                        false,
-                    ))
-                    .child(summary_row(
-                        control_label("print.dataFile"),
-                        SharedString::from(format!("{}.{}", plan.file_base, plan.data_extension)),
-                        true,
-                    )),
-            )
-        })
-        .when_some(
-            view.merge_plan
-                .and_then(|p| p.missing_input)
-                .filter(|_| view.merge_preview.is_some()),
-            |this, key| this.child(div().text_sm().child(control_label(key))),
-        )
-        .when_some(reprint_sheets, |this, max| {
-            let label = i18n::translate(
-                Lang::En,
-                "print.sheetNumber",
-                &[("max", i18n::P::N(max.into()))],
-            );
-            this.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_sm().child(label.clone()))
-                    .child(
-                        div().w(px(88.)).child(
-                            Input::new(view.reprint_sheet_input)
-                                .small()
-                                .aria_label(label),
-                        ),
-                    )
-                    .child(
-                        Button::new("wristband-reprint-sheet")
-                            .small()
-                            .primary()
-                            .label(control_label("print.reprintSheet"))
-                            .disabled(!ready)
-                            .on_click(move |_, _, cx| {
-                                reprint_shell
-                                    .update(cx, |this, cx| this.run_merge(ScopeDto::Reprint, cx))
-                            }),
-                    ),
-            )
-        })
-        .when(!view.merge_problems.is_empty(), |this| {
-            this.child(div().flex().flex_col().gap(px(2.)).children(
-                view.merge_problems.iter().take(3).map(|problem| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(i18n::translate_message(
-                            problem,
-                            Lang::En,
-                        )))
-                }),
-            ))
-        })
-        .when(view.merge_error.is_some(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(SharedString::from(
-                        view.merge_error.expect("merge error present").to_owned(),
-                    )),
-            )
-        })
-        .when(view.merge_result.is_some(), |this| {
-            this.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().success)
-                    .child(SharedString::from(
-                        view.merge_result.expect("merge result present").to_owned(),
-                    )),
-            )
-        })
-        .child(
-            div().flex().items_center().justify_end().w_full().child(
-                Button::new("wristband-merge-run")
-                    .when(reprint_sheets.is_none(), |button| button.primary())
-                    .when(reprint_sheets.is_some(), |button| button.outline())
-                    .small()
-                    .h(px(28.))
-                    .rounded(px(6.))
-                    .when(ready, |this| this.cursor_pointer())
-                    .icon(CatalogIcon::Merge)
-                    .label(control_label(if view.print_busy {
-                        "print.inProgress"
-                    } else if reprint_sheets.is_some() {
-                        "print.allSheets"
-                    } else {
-                        "gpui.generate.start"
-                    }))
-                    .disabled(!ready)
-                    .on_click(move |_, _, cx| {
-                        merge_shell.update(cx, |this, cx| this.run_merge(ScopeDto::All, cx));
-                    }),
-            ),
-        )
-}
-
-fn wristband_data_section(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let border = cx.theme().border;
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
-    let choose_shell = shell.clone();
-    let create_open_shell = shell.clone();
-    let drop_shell = shell.clone();
-    let import_shell = shell.clone();
-    let cancel_shell = shell.clone();
-    let header_shell = shell.clone();
-    let create_cancel_shell = shell.clone();
-    let create_shell = shell.clone();
-
-    let locked = view.detail_data.map(|data| data.locked).unwrap_or(false);
-    let has_data = view.detail_data.and_then(|data| data.source).is_some();
-
-    let field = |label: SharedString, input: &Entity<InputState>| {
-        let error = view.generator_error.filter(|key| match *key {
-            "error.data.hexLength" => input == view.data_length_input,
-            "error.data.digits" => input == view.data_digits_input,
-            "error.data.firstNumber" => input == view.data_start_input,
-            "projects.panel.nameRequired" => input == view.data_column_name_input,
-            _ => false,
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .w_full()
-            .child(div().text_xs().text_color(muted).child(label.clone()))
-            .child(
-                InputGroup::new(ElementId::View(input.entity_id()))
-                    .small()
-                    .invalid(error.is_some())
-                    .input(Input::new(input).aria_label(label)),
-            )
-            .when_some(error, |field, key| {
-                field.child(
-                    div()
-                        .id("generator-field-error")
-                        .test_support()
-                        .role(gpui_kit::Role::Alert)
-                        .aria_label(control_label(key))
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(control_label(key)),
-                )
-            })
-    };
-
-    let header_actions = if locked {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_xs()
-            .text_color(muted)
-            .child(Icon::new(CatalogIcon::Lock).xsmall().text_color(muted))
-            .child(control_label("projects.detail.locked"))
-    } else {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                Button::new("wristband-data-choose")
-                    .outline()
-                    .small()
-                    .h(px(28.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .icon(CatalogIcon::FileUp)
-                    .label(control_label("projects.detail.chooseFile"))
-                    .on_click(move |_, _, cx| {
-                        choose_shell.update(cx, |this, cx| this.choose_data_file(cx));
-                    }),
-            )
-            .when(!has_data && !view.data_create_open, |this| {
-                this.child(
-                    Button::new("wristband-data-create-open")
-                        .primary()
-                        .small()
-                        .h(px(28.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .icon(CatalogIcon::Plus)
-                        .label(control_label("common.create"))
-                        .on_click(move |_, _, cx| {
-                            create_open_shell.update(cx, |this, cx| this.open_data_create(cx));
-                        }),
-                )
-            })
-    };
-
-    let body = if let Some(pending) = view.pending_data {
-        let file_name = pending
-            .path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(&pending.path)
-            .to_owned();
-        let display_rows: Vec<Vec<String>> = if pending.has_header {
-            pending.preview.samples.clone()
-        } else {
-            std::iter::once(pending.preview.first_row.clone())
-                .chain(pending.preview.samples.iter().cloned())
-                .collect()
-        };
-        let long_description = if display_rows.len() > 3 {
-            display_rows.len() - 3
-        } else {
-            0
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(SharedString::from(file_name)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "{} · {}",
-                        i18n::translate(
-                            Lang::En,
-                            "projects.detail.rowCount",
-                            &[("count", i18n::P::N(f64::from(pending.preview.row_count)))],
-                        ),
-                        i18n::translate(
-                            Lang::En,
-                            "projects.detail.columnCount",
-                            &[("count", i18n::P::N(pending.preview.columns.len() as f64),)],
-                        ),
-                    ))),
-            )
-            .child(
-                div()
-                    .id("wristband-data-header-toggle")
-                    .role(gpui_kit::Role::Button)
-                    .aria_label(control_label("projects.detail.hasHeader"))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        header_shell.update(cx, |this, cx| this.toggle_pending_data_header(cx));
-                    })
-                    .child(table_checkbox(pending.has_header, cx))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(fg)
-                            .child(control_label("projects.detail.hasHeader")),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(border)
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(36.))
-                            .px(px(12.))
-                            .gap(px(12.))
-                            .bg(cx.theme().secondary)
-                            .border_b_1()
-                            .border_color(border)
-                            .children(pending.preview.columns.iter().map(|column| {
-                                table_header_cell(SharedString::from(column.clone()), None, cx)
-                            })),
-                    )
-                    .children(display_rows.iter().take(3).enumerate().map(|(ix, row)| {
-                        let last = ix + 1 == display_rows.len().min(3);
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .gap(px(12.))
-                            .when(!last, |this| this.border_b_1().border_color(border))
-                            .children(row.iter().map(|cell| {
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(fg)
-                                    .child(SharedString::from(cell.clone()))
-                            }))
-                    }))
-                    .when(long_description > 0, |this| {
-                        this.child(
-                            div()
-                                .px(px(12.))
-                                .py(px(8.))
-                                .text_xs()
-                                .text_color(muted)
-                                .child(SharedString::from(format!(
-                                    "+ {}",
-                                    i18n::count_format(Lang::En, long_description as f64)
-                                ))),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("wristband-data-cancel")
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("common.cancel"))
-                            .on_click(move |_, _, cx| {
-                                cancel_shell.update(cx, |this, cx| this.cancel_pending_data(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("wristband-data-import")
-                            .primary()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("projects.detail.import"))
-                            .on_click(move |_, _, cx| {
-                                import_shell.update(cx, |this, cx| this.confirm_import_data(cx));
-                            }),
-                    ),
-            )
-    } else if view.data_create_open {
-        let kinds = [
-            DataCreateKind::Uid,
-            DataCreateKind::Sequential,
-            DataCreateKind::Static,
-        ];
-        let kind_labels = [
-            "projects.detail.kindUid",
-            "projects.detail.kindSequential",
-            "projects.detail.kindStatic",
-        ];
-        let kind_group_shell = shell.clone();
-        let kind_group = div().cursor_pointer().w_full().child(
-            ToggleGroup::new("wristband-data-kind-group")
-                .outline()
-                .single()
-                .segmented()
-                .small()
-                .h(px(28.))
-                .cursor_pointer()
-                .w_full()
-                .children((0..3).map(|ix| {
-                    Toggle::new(("wristband-data-kind", ix))
-                        .flex_1()
-                        .h(px(28.))
-                        .cursor_pointer()
-                        .when(ix == 0, |this| this.rounded_tl(px(6.)).rounded_bl(px(6.)))
-                        .when(ix == 2, |this| this.rounded_tr(px(6.)).rounded_br(px(6.)))
-                        .label(control_label(kind_labels[ix]))
-                        .checked(view.data_create_kind == kinds[ix])
-                }))
-                .on_click(move |states, _, cx| {
-                    if let Some(ix) = states.iter().position(|state| *state) {
-                        let kind = kinds[ix];
-                        kind_group_shell.update(cx, |this, cx| {
-                            this.set_data_create_kind(kind, cx);
-                        });
-                    }
-                }),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(field(
-                control_label("projects.panel.name"),
-                view.data_column_name_input,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .w_full()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(control_label("projects.detail.kindUid")),
-                    )
-                    .child(kind_group),
-            )
-            .when(view.data_create_kind == DataCreateKind::Uid, |this| {
-                this.child(field(
-                    control_label("projects.detail.prefix"),
-                    view.data_prefix_input,
-                ))
-                .child(field(
-                    control_label("projects.detail.length"),
-                    view.data_length_input,
-                ))
-            })
-            .when(
-                view.data_create_kind == DataCreateKind::Sequential,
-                |this| {
-                    this.child(field(
-                        control_label("projects.detail.prefix"),
-                        view.data_prefix_input,
-                    ))
-                    .child(field(
-                        control_label("projects.detail.digits"),
-                        view.data_digits_input,
-                    ))
-                    .child(field(
-                        control_label("projects.detail.start"),
-                        view.data_start_input,
-                    ))
-                },
-            )
-            .when(view.data_create_kind == DataCreateKind::Static, |this| {
-                this.child(field(
-                    control_label("projects.detail.value"),
-                    view.data_value_input,
-                ))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("wristband-data-create-cancel")
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("common.cancel"))
-                            .on_click(move |_, _, cx| {
-                                create_cancel_shell
-                                    .update(cx, |this, cx| this.close_data_create(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("wristband-data-create-confirm")
-                            .primary()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("common.create"))
-                            .on_click(move |_, window, cx| {
-                                create_shell.update(cx, |this, cx| {
-                                    this.create_data_from_form(window, cx);
-                                });
-                            }),
-                    ),
-            )
-    } else if let Some(data) = view.detail_data.filter(|data| data.source.is_some()) {
-        let meta_row = |label: SharedString, value: SharedString, last: bool| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .px(px(0.))
-                .py(px(10.))
-                .when(!last, |this| this.border_b_1().border_color(border))
-                .child(
-                    div()
-                        .w(px(140.))
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_sm()
-                        .text_color(fg)
-                        .child(value),
-                )
-        };
-        let source_label: SharedString = match data.source {
-            Some(DataSourceDto::Imported) => data
-                .file_name
-                .clone()
-                .map(SharedString::from)
-                .unwrap_or_else(|| control_label("projects.detail.sourceImported")),
-            Some(DataSourceDto::Created) => control_label("projects.detail.sourceCreated"),
-            None => control_label("projects.detail.noData"),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(meta_row(
-                control_label("projects.detail.source"),
-                source_label,
-                false,
-            ))
-            .child(meta_row(
-                control_label("dashboard.wristbands"),
-                SharedString::from(i18n::count_format(Lang::En, f64::from(data.row_count))),
-                false,
-            ))
-            .child(meta_row(
-                control_label("projects.detail.columns"),
-                SharedString::from(i18n::count_format(Lang::En, data.columns.len() as f64)),
-                true,
-            ))
-            .when(!view.detail_rows.is_empty(), |this| {
-                this.child(
-                    div()
-                        .w_full()
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(border)
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .h(px(36.))
-                                .px(px(12.))
-                                .gap(px(12.))
-                                .bg(cx.theme().secondary)
-                                .border_b_1()
-                                .border_color(border)
-                                .children(data.columns.iter().map(|column| {
-                                    table_header_cell(
-                                        SharedString::from(column.name.clone()),
-                                        None,
-                                        cx,
-                                    )
-                                })),
-                        )
-                        .children(view.detail_rows.iter().enumerate().map(|(ix, row)| {
-                            let last = ix + 1 == view.detail_rows.len();
-                            div()
-                                .flex()
-                                .items_center()
-                                .h(px(32.))
-                                .px(px(12.))
-                                .gap(px(12.))
-                                .when(!last, |this| this.border_b_1().border_color(border))
-                                .children(row.cells.iter().map(|cell| {
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_sm()
-                                        .text_color(fg)
-                                        .child(SharedString::from(cell.clone()))
-                                }))
-                        }))
-                        .when(data.row_count as usize > view.detail_rows.len(), |this| {
-                            this.child(
-                                div()
-                                    .px(px(12.))
-                                    .py(px(8.))
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(SharedString::from(i18n::translate(
-                                        Lang::En,
-                                        "projects.detail.moreRows",
-                                        &[(
-                                            "count",
-                                            i18n::P::N(
-                                                (data.row_count as usize - view.detail_rows.len())
-                                                    as f64,
-                                            ),
-                                        )],
-                                    ))),
-                            )
-                        }),
-                )
-            })
-    } else if locked {
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .py(px(24.))
-            .child(Icon::new(CatalogIcon::Lock).size(px(28.)).text_color(muted))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(control_label("projects.detail.locked")),
-            )
-    } else {
-        let empty_choose_shell = shell.clone();
-        let empty_create_shell = shell.clone();
-        div()
-            .flex()
-            .gap(px(24.))
-            .w_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .size(px(36.))
-                            .rounded(cx.theme().radius_lg)
-                            .bg(cx.theme().secondary)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(CatalogIcon::FileUp).small().text_color(fg)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(control_label("projects.detail.chooseFile")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(control_label("projects.detail.importDesc")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(control_label("projects.detail.dropData")),
-                    )
-                    .child(
-                        Button::new("wristband-data-choose-empty")
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .icon(CatalogIcon::FileUp)
-                            .label(control_label("projects.detail.chooseFile"))
-                            .on_click(move |_, _, cx| {
-                                empty_choose_shell.update(cx, |this, cx| this.choose_data_file(cx));
-                            }),
-                    ),
-            )
-            .child(div().w(px(1.)).flex_shrink_0().bg(border))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .size(px(36.))
-                            .rounded(cx.theme().radius_lg)
-                            .bg(cx.theme().secondary)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(CatalogIcon::Plus).small().text_color(fg)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(control_label("common.create")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(control_label("projects.detail.createDesc")),
-                    )
-                    .child(
-                        Button::new("wristband-data-create-empty")
-                            .primary()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .icon(CatalogIcon::Plus)
-                            .label(control_label("common.create"))
-                            .on_click(move |_, _, cx| {
-                                empty_create_shell.update(cx, |this, cx| this.open_data_create(cx));
-                            }),
-                    ),
-            )
-    };
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .w_full()
-        .on_drop::<ExternalPaths>(move |paths, _, cx| {
-            if let Some(path) = paths.0.first() {
-                let path = path.to_string_lossy().into_owned();
-                drop_shell.update(cx, |this, cx| this.handle_data_path(path, cx));
-            }
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(control_label("projects.detail.data")),
-                )
-                .child(header_actions),
-        )
-        .when(view.data_error.is_some(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(SharedString::from(
-                        view.data_error.expect("data error present").to_owned(),
-                    )),
-            )
-        })
-        .child(body)
 }
 
 fn wristband_detail_page(
@@ -5332,52 +2021,31 @@ fn wristband_detail_page(
         .bg(cx.theme().background)
         .children(stepper_items);
 
-    let step_body = match view.wizard_step {
-        WizardStep::Artwork => div()
-            .id("wizard-artwork-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .w_full()
-            .child(
-                div()
-                    .p(px(24.))
-                    .child(wristband_artwork_step(view, cx, shell)),
-            ),
-        WizardStep::Data => div()
-            .id("wizard-data-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .w_full()
-            .child(
-                div()
-                    .p(px(24.))
-                    .child(wristband_data_section(view, cx, shell)),
-            ),
-        WizardStep::Canvas => div()
-            .id("wizard-canvas-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .w_full()
-            .child(
-                div()
-                    .p(px(24.))
-                    .child(wristband_canvas_section(view, cx, shell)),
-            ),
-        WizardStep::Preview => div()
-            .id("wizard-preview-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .w_full()
-            .child(
-                div()
-                    .p(px(24.))
-                    .child(wristband_merge_step(view, cx, shell)),
-            ),
+    let (scroll_id, content) = match view.wizard_step {
+        WizardStep::Artwork => (
+            "wizard-artwork-scroll",
+            artwork::render(view, cx, shell).into_any_element(),
+        ),
+        WizardStep::Data => (
+            "wizard-data-scroll",
+            data::render(view, cx, shell).into_any_element(),
+        ),
+        WizardStep::Canvas => (
+            "wizard-canvas-scroll",
+            canvas::render(view, cx, shell).into_any_element(),
+        ),
+        WizardStep::Preview => (
+            "wizard-preview-scroll",
+            printing::render(view, cx, shell).into_any_element(),
+        ),
     };
+    let step_body = div()
+        .id(scroll_id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .w_full()
+        .child(div().p_6().child(content));
 
     div()
         .id("wristband-detail-page")
@@ -5486,30 +2154,17 @@ struct PageView<'a> {
     projects: &'a [ProjectDto],
     range: ChartRange,
     wristbands: &'a [WristbandDto],
-    table_page: usize,
-    table_selected: &'a HashSet<String>,
-    table_columns_open: bool,
-    show_organizer: bool,
-    show_material: bool,
-    show_quantity: bool,
-    show_status: bool,
+    project_table: &'a TableState,
     open_project: Option<&'a ProjectDto>,
     open_wristband: Option<&'a WristbandDto>,
-    detail_page: usize,
-    detail_selected: &'a HashSet<String>,
-    detail_columns_open: bool,
-    detail_show_description: bool,
-    detail_show_category: bool,
-    detail_show_material: bool,
-    detail_show_quantity: bool,
-    detail_show_status: bool,
+    wristband_table: &'a TableState,
     detail_artwork: Option<&'a ArtworkDto>,
     detail_data: Option<&'a DataDto>,
     detail_rows: &'a [RowDto],
     pending_artwork: Option<&'a PendingArtwork>,
     pending_fit: ArtworkFitDto,
     pending_data: Option<&'a PendingDataImport>,
-    artwork_error: Option<&'static str>,
+    artwork_error: Option<&'a str>,
     data_error: Option<&'a str>,
     generator_error: Option<&'static str>,
     data_create_open: bool,
@@ -5551,11 +2206,22 @@ struct PageView<'a> {
 }
 
 fn workspace_page(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let show_projects = view.section == SidebarSection::Projects;
-    let show_detail = show_projects && view.open_project.is_some();
-    let show_wristband_detail = show_projects && view.open_wristband.is_some();
-    let show_project_detail = show_detail && !show_wristband_detail;
-
+    let page = match (view.section, view.open_project, view.open_wristband) {
+        (SidebarSection::Projects, _, Some(band)) => fade_in(
+            wristband_detail_page(view, band, cx, shell),
+            format!("wristband-page-fade-{}", band.id),
+        )
+        .into_any_element(),
+        (SidebarSection::Projects, Some(project), _) => fade_in(
+            project_detail_page(view, project, cx, shell),
+            format!("project-page-fade-{}", project.id),
+        )
+        .into_any_element(),
+        (SidebarSection::Projects, None, None) => {
+            fade_in(projects_page(view, cx, shell), "projects-page-fade").into_any_element()
+        }
+        _ => view.records.clone().into_any_element(),
+    };
     div()
         .id("app-page")
         .test_support()
@@ -5565,29 +2231,7 @@ fn workspace_page(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl Into
         .flex()
         .flex_col()
         .bg(cx.theme().background)
-        .when(show_wristband_detail, |this| {
-            let item = view
-                .open_wristband
-                .expect("wristband detail implies a wristband");
-            this.child(fade_in(
-                wristband_detail_page(view, item, cx, shell),
-                format!("wristband-page-fade-{}", item.id),
-            ))
-        })
-        .when(show_project_detail, |this| {
-            let project = view.open_project.expect("detail implies a project");
-            this.child(fade_in(
-                project_detail_page(view, project, cx, shell),
-                format!("project-page-fade-{}", project.id),
-            ))
-        })
-        .when(show_projects && !show_detail, |this| {
-            this.child(fade_in(
-                projects_page(view, cx, shell),
-                "projects-page-fade",
-            ))
-        })
-        .when(!show_projects, |this| this.child(view.records.clone()))
+        .child(page)
 }
 
 fn panel_empty(_cx: &App) -> impl IntoElement {
@@ -5610,148 +2254,37 @@ fn panel_empty(_cx: &App) -> impl IntoElement {
         )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn new_project_form(
-    name_input: &Entity<InputState>,
-    description_input: &Entity<TextareaState>,
-    organizer_input: &Entity<InputState>,
-    organizers: &[String],
-    organizer_open: bool,
-    error: Option<&str>,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let fg = cx.theme().foreground;
-    let muted = cx.theme().muted_foreground;
-    let border = cx.theme().border;
-    let background = cx.theme().background;
-    let hover = cx.theme().secondary_hover;
-    let cancel_shell = shell.clone();
-    let create_shell = shell.clone();
-    let organizer_shell = shell.clone();
-    let chevron_shell = shell.clone();
+impl Shell {
+    fn render_project_form(&self, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let background = cx.theme().background;
+        let hover = cx.theme().secondary_hover;
+        let cancel_shell = shell.clone();
+        let create_shell = shell.clone();
+        let organizer_shell = shell.clone();
+        let chevron_shell = shell.clone();
 
-    // Every field shares the same 28px bordered control as the toolbar
-    // buttons and the table search box; the organizer field adds a
-    // combobox dropdown of existing organizers around the same box.
-    let control = |input: &Entity<InputState>| {
-        Input::new(input)
-            .small()
-            .appearance(false)
-            .bordered(false)
-            .focus_bordered(false)
-    };
-    let field = |label: SharedString, input: &Entity<InputState>| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .w_full()
-            .child(div().text_xs().text_color(muted).child(label))
-            .child(
-                div()
-                    .w_full()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(background)
-                    .child(control(input)),
-            )
-    };
-
-    let query = organizer_input.read(cx).value().trim().to_lowercase();
-    let matches: Vec<String> = organizers
-        .iter()
-        .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
-        .cloned()
-        .collect();
-    let organizer_panel = div()
-        .id("organizer-menu")
-        .occlude()
-        .absolute()
-        .top(px(34.))
-        .left_0()
-        .right_0()
-        .max_h(px(240.))
-        .overflow_y_scroll()
-        .p_1()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(matches.iter().enumerate().map(|(ix, name)| {
-            let select_shell = shell.clone();
-            let value = name.clone();
+        // Every field shares the same 28px bordered control as the toolbar
+        // buttons and the table search box; the organizer field adds a
+        // combobox dropdown of existing organizers around the same box.
+        let control = |input: &Entity<InputState>| {
+            Input::new(input)
+                .small()
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+        };
+        let field = |label: SharedString, input: &Entity<InputState>| {
             div()
-                .id(("organizer-item", ix))
-                .role(gpui_kit::Role::Button)
-                .aria_label(SharedString::from(name.as_str()))
                 .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_sm()
-                .text_color(fg)
-                .hover(move |style| style.bg(hover))
-                .on_click(move |_, window, cx| {
-                    select_shell.update(cx, |this, cx| {
-                        this.select_organizer(value.clone(), window, cx);
-                    });
-                })
-                .child(name.clone())
-        }));
-    let description_field = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .w_full()
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(control_label("projects.panel.description")),
-        )
-        .child(
-            div()
+                .flex_col()
+                .gap(px(6.))
                 .w_full()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(background)
-                .child(
-                    Textarea::new(description_input)
-                        .small()
-                        .appearance(false)
-                        .bordered(false)
-                        .h(px(76.)),
-                ),
-        );
-    let organizer_field = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .w_full()
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(control_label("projects.panel.organizer")),
-        )
-        .child(
-            div()
-                .relative()
-                .w_full()
+                .child(div().text_xs().text_color(muted).child(label))
                 .child(
                     div()
-                        .id("project-organizer-field")
                         .w_full()
                         .h(px(28.))
                         .flex()
@@ -5760,259 +2293,256 @@ fn new_project_form(
                         .border_1()
                         .border_color(border)
                         .bg(background)
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            organizer_shell.update(cx, |this, cx| this.open_organizer_menu(cx));
-                        })
-                        .child(div().flex_1().child(control(organizer_input)))
-                        .child(
-                            div()
-                                .id("project-organizer-toggle")
-                                .role(gpui_kit::Role::Button)
-                                .aria_label(control_label("projects.panel.organizer"))
-                                .flex()
-                                .items_center()
-                                .h_full()
-                                .px(px(8.))
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    chevron_shell.update(cx, |this, cx| {
-                                        this.toggle_organizer_menu(cx);
-                                    });
-                                })
-                                .child(
-                                    Icon::new(CatalogIcon::ChevronDown)
-                                        .xsmall()
-                                        .text_color(muted)
-                                        .cursor_pointer(),
-                                ),
-                        ),
+                        .child(control(input)),
                 )
-                .when(organizer_open && !matches.is_empty(), |this| {
-                    this.child(
-                        deferred(fade_in(organizer_panel, "organizer-menu-fade")).with_priority(2),
-                    )
-                }),
-        );
+        };
 
-    div()
-        .id("new-project-form")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .p(px(20.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(control_label("projects.panel.newTitle")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(control_label("projects.panel.newDescription")),
-                ),
-        )
-        .child(field(control_label("projects.panel.name"), name_input))
-        .child(description_field)
-        .child(organizer_field)
-        .when_some(error, |this, message| {
-            this.child(
+        let query = self
+            .project_organizer_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let matches: Vec<String> = distinct_organizers(&self.projects)
+            .into_iter()
+            .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+            .collect();
+        let organizer_panel = div()
+            .id("organizer-menu")
+            .occlude()
+            .absolute()
+            .top(px(34.))
+            .left_0()
+            .right_0()
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .p_1()
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .border_1()
+            .border_color(border)
+            .rounded(cx.theme().radius)
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(matches.iter().enumerate().map(|(ix, name)| {
+                let select_shell = shell.clone();
+                let value = name.clone();
+                div()
+                    .id(("organizer-item", ix))
+                    .role(gpui_kit::Role::Button)
+                    .aria_label(SharedString::from(name.as_str()))
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(fg)
+                    .hover(move |style| style.bg(hover))
+                    .on_click(move |_, window, cx| {
+                        select_shell.update(cx, |this, cx| {
+                            this.select_organizer(value.clone(), window, cx);
+                        });
+                    })
+                    .child(name.clone())
+            }));
+        let description_field = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(SharedString::from(message.to_owned())),
+                    .text_color(muted)
+                    .child(control_label("projects.panel.description")),
             )
-        })
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.))
-                .w_full()
-                .child(
-                    Button::new("project-form-cancel")
-                        .outline()
-                        .small()
-                        .h(px(28.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .px(px(12.))
-                        .label(control_label("common.cancel"))
-                        .on_click(move |_, _, cx| {
-                            cancel_shell.update(cx, |this, cx| this.cancel_new_project(cx));
-                        }),
-                )
-                .child(
-                    Button::new("project-form-create")
-                        .primary()
-                        .small()
-                        .h(px(28.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .px(px(12.))
-                        .label(control_label("common.create"))
-                        .on_click(move |_, window, cx| {
-                            create_shell
-                                .update(cx, |this, cx| this.create_project_from_form(window, cx));
-                        }),
-                ),
-        )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn new_wristband_form(
-    name_input: &Entity<InputState>,
-    description_input: &Entity<TextareaState>,
-    category_input: &Entity<InputState>,
-    material_input: &Entity<InputState>,
-    quantity_input: &Entity<InputState>,
-    materials: &[String],
-    material_open: bool,
-    error: Option<&'static str>,
-    project_name: &str,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let fg = cx.theme().foreground;
-    let muted = cx.theme().muted_foreground;
-    let border = cx.theme().border;
-    let background = cx.theme().background;
-    let hover = cx.theme().secondary_hover;
-    let cancel_shell = shell.clone();
-    let create_shell = shell.clone();
-    let material_shell = shell.clone();
-    let material_chevron_shell = shell.clone();
-
-    let control = |input: &Entity<InputState>| {
-        Input::new(input)
-            .small()
-            .appearance(false)
-            .bordered(false)
-            .focus_bordered(false)
-    };
-    let field = |label: SharedString, input: &Entity<InputState>| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .w_full()
-            .child(div().text_xs().text_color(muted).child(label))
             .child(
                 div()
                     .w_full()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(border)
                     .bg(background)
-                    .child(control(input)),
+                    .child(
+                        Textarea::new(&self.project_description_input)
+                            .small()
+                            .appearance(false)
+                            .bordered(false)
+                            .h(px(76.)),
+                    ),
+            );
+        let organizer_field = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(control_label("projects.panel.organizer")),
             )
-    };
-    let description_field = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .w_full()
-        .child(
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("project-organizer-field")
+                            .w_full()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                organizer_shell.update(cx, |this, cx| this.open_organizer_menu(cx));
+                            })
+                            .child(div().flex_1().child(control(&self.project_organizer_input)))
+                            .child(
+                                div()
+                                    .id("project-organizer-toggle")
+                                    .role(gpui_kit::Role::Button)
+                                    .aria_label(control_label("projects.panel.organizer"))
+                                    .flex()
+                                    .items_center()
+                                    .h_full()
+                                    .px(px(8.))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        chevron_shell.update(cx, |this, cx| {
+                                            this.toggle_organizer_menu(cx);
+                                        });
+                                    })
+                                    .child(
+                                        Icon::new(CatalogIcon::ChevronDown)
+                                            .xsmall()
+                                            .text_color(muted)
+                                            .cursor_pointer(),
+                                    ),
+                            ),
+                    )
+                    .when(self.organizer_open && !matches.is_empty(), |this| {
+                        this.child(
+                            deferred(fade_in(organizer_panel, "organizer-menu-fade"))
+                                .with_priority(2),
+                        )
+                    }),
+            );
+
+        div()
+            .id("new-project-form")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .p(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(control_label("projects.panel.newTitle")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(control_label("projects.panel.newDescription")),
+                    ),
+            )
+            .child(field(
+                control_label("projects.panel.name"),
+                &self.project_name_input,
+            ))
+            .child(description_field)
+            .child(organizer_field)
+            .when_some(self.new_project_error.as_deref(), |this, message| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(SharedString::from(message.to_owned())),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .w_full()
+                    .child(
+                        Button::new("project-form-cancel")
+                            .outline()
+                            .small()
+                            .h(px(28.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .px(px(12.))
+                            .label(control_label("common.cancel"))
+                            .on_click(move |_, _, cx| {
+                                cancel_shell.update(cx, |this, cx| this.cancel_new_project(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("project-form-create")
+                            .primary()
+                            .small()
+                            .h(px(28.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .px(px(12.))
+                            .label(control_label("projects.panel.create"))
+                            .on_click(move |_, window, cx| {
+                                create_shell.update(cx, |this, cx| {
+                                    this.create_project_from_form(window, cx)
+                                });
+                            }),
+                    ),
+            )
+    }
+
+    fn render_wristband_form(&self, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let background = cx.theme().background;
+        let hover = cx.theme().secondary_hover;
+        let cancel_shell = shell.clone();
+        let create_shell = shell.clone();
+        let material_shell = shell.clone();
+        let material_chevron_shell = shell.clone();
+
+        let control = |input: &Entity<InputState>| {
+            Input::new(input)
+                .small()
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+        };
+        let field = |label: SharedString, input: &Entity<InputState>| {
             div()
-                .text_xs()
-                .text_color(muted)
-                .child(control_label("projects.panel.description")),
-        )
-        .child(
-            div()
-                .w_full()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(background)
-                .child(
-                    Textarea::new(description_input)
-                        .small()
-                        .appearance(false)
-                        .bordered(false)
-                        .h(px(76.)),
-                ),
-        );
-    let material_query = material_input.read(cx).value().trim().to_lowercase();
-    let material_matches: Vec<String> = materials
-        .iter()
-        .filter(|name| material_query.is_empty() || name.to_lowercase().contains(&material_query))
-        .cloned()
-        .collect();
-    let material_panel = div()
-        .id("material-menu")
-        .occlude()
-        .absolute()
-        .top(px(34.))
-        .left_0()
-        .right_0()
-        .max_h(px(240.))
-        .overflow_y_scroll()
-        .p_1()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(material_matches.iter().enumerate().map(|(ix, name)| {
-            let select_shell = shell.clone();
-            let value = name.clone();
-            div()
-                .id(("material-item", ix))
-                .role(gpui_kit::Role::Button)
-                .aria_label(SharedString::from(name.as_str()))
                 .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_sm()
-                .text_color(fg)
-                .hover(move |style| style.bg(hover))
-                .on_click(move |_, window, cx| {
-                    select_shell.update(cx, |this, cx| {
-                        this.select_material(value.clone(), window, cx);
-                    });
-                })
-                .child(name.clone())
-        }));
-    let material_field = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .w_full()
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(control_label("projects.table.material")),
-        )
-        .child(
-            div()
-                .relative()
+                .flex_col()
+                .gap(px(6.))
                 .w_full()
+                .child(div().text_xs().text_color(muted).child(label))
                 .child(
                     div()
-                        .id("wristband-material-field")
                         .w_full()
                         .h(px(28.))
                         .flex()
@@ -6021,209 +2551,288 @@ fn new_wristband_form(
                         .border_1()
                         .border_color(border)
                         .bg(background)
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            material_shell.update(cx, |this, cx| this.open_material_menu(cx));
-                        })
-                        .child(div().flex_1().child(control(material_input)))
-                        .child(
-                            div()
-                                .id("wristband-material-toggle")
-                                .role(gpui_kit::Role::Button)
-                                .aria_label(control_label("projects.table.material"))
-                                .flex()
-                                .items_center()
-                                .h_full()
-                                .px(px(8.))
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    material_chevron_shell
-                                        .update(cx, |this, cx| this.toggle_material_menu(cx));
-                                })
-                                .child(
-                                    Icon::new(CatalogIcon::ChevronDown)
-                                        .xsmall()
-                                        .text_color(muted)
-                                        .cursor_pointer(),
-                                ),
-                        ),
+                        .child(control(input)),
                 )
-                .when(material_open && !material_matches.is_empty(), |this| {
-                    this.child(
-                        deferred(fade_in(material_panel, "material-menu-fade")).with_priority(2),
+        };
+        let description_field = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(control_label("projects.panel.description")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .child(
+                        Textarea::new(&self.wristband_description_input)
+                            .small()
+                            .appearance(false)
+                            .bordered(false)
+                            .h(px(76.)),
+                    ),
+            );
+        let material_query = self
+            .wristband_material_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let material_matches: Vec<String> = distinct_materials(&self.wristbands)
+            .into_iter()
+            .filter(|name| {
+                material_query.is_empty() || name.to_lowercase().contains(&material_query)
+            })
+            .collect();
+        let material_panel = div()
+            .id("material-menu")
+            .occlude()
+            .absolute()
+            .top(px(34.))
+            .left_0()
+            .right_0()
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .p_1()
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .border_1()
+            .border_color(border)
+            .rounded(cx.theme().radius)
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(material_matches.iter().enumerate().map(|(ix, name)| {
+                let select_shell = shell.clone();
+                let value = name.clone();
+                div()
+                    .id(("material-item", ix))
+                    .role(gpui_kit::Role::Button)
+                    .aria_label(SharedString::from(name.as_str()))
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(fg)
+                    .hover(move |style| style.bg(hover))
+                    .on_click(move |_, window, cx| {
+                        select_shell.update(cx, |this, cx| {
+                            this.select_material(value.clone(), window, cx);
+                        });
+                    })
+                    .child(name.clone())
+            }));
+        let material_field = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(control_label("projects.table.material")),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("wristband-material-field")
+                            .w_full()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                material_shell.update(cx, |this, cx| this.open_material_menu(cx));
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(control(&self.wristband_material_input)),
+                            )
+                            .child(
+                                div()
+                                    .id("wristband-material-toggle")
+                                    .role(gpui_kit::Role::Button)
+                                    .aria_label(control_label("projects.table.material"))
+                                    .flex()
+                                    .items_center()
+                                    .h_full()
+                                    .px(px(8.))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        material_chevron_shell
+                                            .update(cx, |this, cx| this.toggle_material_menu(cx));
+                                    })
+                                    .child(
+                                        Icon::new(CatalogIcon::ChevronDown)
+                                            .xsmall()
+                                            .text_color(muted)
+                                            .cursor_pointer(),
+                                    ),
+                            ),
                     )
-                }),
-        );
-
-    div()
-        .id("new-wristband-form")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .p(px(20.))
-                .w_full()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(control_label("projects.detail.newWristband")),
+                    .when(self.material_open && !material_matches.is_empty(), |this| {
+                        this.child(
+                            deferred(fade_in(material_panel, "material-menu-fade"))
+                                .with_priority(2),
                         )
-                        .child(
+                    }),
+            );
+
+        div()
+            .id("new-wristband-form")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .p(px(20.))
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(control_label("projects.detail.newWristband")),
+                            )
+                            .child(
+                                div().text_xs().text_color(muted).child(
+                                    self.open_project
+                                        .as_ref()
+                                        .and_then(|id| self.projects.iter().find(|p| &p.id == id))
+                                        .map(|p| p.name.clone())
+                                        .unwrap_or_default(),
+                                ),
+                            ),
+                    )
+                    .child(field(
+                        control_label("projects.panel.name"),
+                        &self.wristband_name_input,
+                    ))
+                    .child(description_field)
+                    .child(field(
+                        control_label("error.label.category"),
+                        &self.wristband_category_input,
+                    ))
+                    .child(material_field)
+                    .child(field(
+                        control_label("projects.table.quantity"),
+                        &self.wristband_quantity_input,
+                    ))
+                    .when_some(self.wristband_error.as_deref(), |this, error| {
+                        this.child(
                             div()
                                 .text_xs()
-                                .text_color(muted)
-                                .child(SharedString::from(project_name.to_owned())),
-                        ),
-                )
-                .child(field(control_label("projects.panel.name"), name_input))
-                .child(description_field)
-                .child(field(control_label("error.label.category"), category_input))
-                .child(material_field)
-                .child(field(
-                    control_label("projects.table.quantity"),
-                    quantity_input,
-                ))
-                .when(error.is_some(), |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .child(control_label(error.expect("error present"))),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            Button::new("wristband-form-cancel")
-                                .outline()
-                                .small()
-                                .h(px(28.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .px(px(12.))
-                                .label(control_label("common.cancel"))
-                                .on_click(move |_, _, cx| {
-                                    cancel_shell
-                                        .update(cx, |this, cx| this.cancel_wristband_form(cx));
-                                }),
+                                .text_color(cx.theme().danger)
+                                .child(error.to_owned()),
                         )
-                        .child(
-                            Button::new("wristband-form-create")
-                                .primary()
-                                .small()
-                                .h(px(28.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .px(px(12.))
-                                .label(control_label("common.create"))
-                                .on_click(move |_, window, cx| {
-                                    create_shell.update(cx, |this, cx| {
-                                        this.create_wristband_from_form(window, cx);
-                                    });
-                                }),
-                        ),
-                ),
-        )
-}
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("wristband-form-cancel")
+                                    .outline()
+                                    .small()
+                                    .h(px(28.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .px(px(12.))
+                                    .label(control_label("common.cancel"))
+                                    .on_click(move |_, _, cx| {
+                                        cancel_shell
+                                            .update(cx, |this, cx| this.cancel_wristband_form(cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("wristband-form-create")
+                                    .primary()
+                                    .small()
+                                    .h(px(28.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .px(px(12.))
+                                    .label(control_label("projects.detail.createWristband"))
+                                    .on_click(move |_, window, cx| {
+                                        create_shell.update(cx, |this, cx| {
+                                            this.create_wristband_from_form(window, cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+    }
 
-#[allow(clippy::too_many_arguments)]
-fn workspace_panel(
-    show_form: bool,
-    name_input: &Entity<InputState>,
-    description_input: &Entity<TextareaState>,
-    organizer_input: &Entity<InputState>,
-    organizers: &[String],
-    organizer_open: bool,
-    error: Option<&str>,
-    show_wristband_form: bool,
-    wristband_name_input: &Entity<InputState>,
-    wristband_description_input: &Entity<TextareaState>,
-    wristband_category_input: &Entity<InputState>,
-    wristband_material_input: &Entity<InputState>,
-    wristband_quantity_input: &Entity<InputState>,
-    materials: &[String],
-    material_open: bool,
-    wristband_error: Option<&'static str>,
-    wristband_project_name: &str,
-    width: f32,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let handle_shell = shell.clone();
+    fn render_panel(&self, width: f32, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
+        let handle_shell = shell.clone();
 
-    div()
-        .id("app-panel")
-        .relative()
-        .w(px(width))
-        .h_full()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .bg(cx.theme().background)
-        .border_l_1()
-        .border_color(cx.theme().border)
-        .when(show_form, |this| {
-            this.child(new_project_form(
-                name_input,
-                description_input,
-                organizer_input,
-                organizers,
-                organizer_open,
-                error,
-                cx,
-                shell,
-            ))
-        })
-        .when(show_wristband_form, |this| {
-            this.child(new_wristband_form(
-                wristband_name_input,
-                wristband_description_input,
-                wristband_category_input,
-                wristband_material_input,
-                wristband_quantity_input,
-                materials,
-                material_open,
-                wristband_error,
-                wristband_project_name,
-                cx,
-                shell,
-            ))
-        })
-        .when(!show_form && !show_wristband_form, |this| {
-            this.child(panel_empty(cx))
-        })
-        .child(
-            div()
-                .id("panel-resize-handle")
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(px(10.))
-                .cursor(CursorStyle::ResizeLeftRight)
-                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    let x = f32::from(event.position.x);
-                    handle_shell.update(cx, |this, cx| this.begin_panel_resize(x, cx));
-                }),
-        )
+        div()
+            .id("app-panel")
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .when(self.show_new_project_form, |panel| {
+                panel.child(self.render_project_form(cx, shell))
+            })
+            .when(self.show_wristband_form, |panel| {
+                panel.child(self.render_wristband_form(cx, shell))
+            })
+            .when(!self.panel_has_content(), |panel| {
+                panel.child(panel_empty(cx))
+            })
+            .child(
+                div()
+                    .id("panel-resize-handle")
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(10.))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let x = f32::from(event.position.x);
+                        handle_shell.update(cx, |this, cx| this.begin_panel_resize(x, cx));
+                    }),
+            )
+    }
 }
 
 fn connection_indicator(cx: &App, overlay: &Entity<TooltipOverlay>) -> impl IntoElement {
@@ -6862,8 +3471,7 @@ pub struct Shell {
     chart_range: ChartRange,
     projects: Vec<ProjectDto>,
     wristbands: Vec<WristbandDto>,
-    table_page: usize,
-    table_selected: HashSet<String>,
+    project_table: TableState,
     open_project: Option<String>,
     open_wristband: Option<String>,
     detail_artwork: Option<ArtworkDto>,
@@ -6872,7 +3480,7 @@ pub struct Shell {
     pending_artwork: Option<PendingArtwork>,
     pending_fit: ArtworkFitDto,
     pending_data: Option<PendingDataImport>,
-    artwork_error: Option<&'static str>,
+    artwork_error: Option<String>,
     data_error: Option<String>,
     generator_error: Option<&'static str>,
     data_create_open: bool,
@@ -6928,14 +3536,7 @@ pub struct Shell {
     nav_search_query: String,
     nav_search_open: bool,
     nav_search_pending_clear: bool,
-    detail_page: usize,
-    detail_selected: HashSet<String>,
-    detail_columns_open: bool,
-    detail_show_description: bool,
-    detail_show_category: bool,
-    detail_show_material: bool,
-    detail_show_quantity: bool,
-    detail_show_status: bool,
+    wristband_table: TableState,
     wristband_name_input: Entity<InputState>,
     wristband_description_input: Entity<TextareaState>,
     wristband_category_input: Entity<InputState>,
@@ -6943,13 +3544,8 @@ pub struct Shell {
     wristband_quantity_input: Entity<InputState>,
     material_open: bool,
     _material_observe: Subscription,
-    wristband_error: Option<&'static str>,
+    wristband_error: Option<String>,
     show_wristband_form: bool,
-    table_columns_open: bool,
-    show_organizer: bool,
-    show_material: bool,
-    show_quantity: bool,
-    show_status: bool,
     project_name_input: Entity<InputState>,
     project_description_input: Entity<TextareaState>,
     project_organizer_input: Entity<InputState>,
@@ -7068,8 +3664,7 @@ impl Shell {
             chart_range: ChartRange::default(),
             projects: Vec::new(),
             wristbands: Vec::new(),
-            table_page: 0,
-            table_selected: HashSet::new(),
+            project_table: TableState::default(),
             open_project: None,
             open_wristband: None,
             detail_artwork: None,
@@ -7138,14 +3733,7 @@ impl Shell {
             nav_search_query: String::new(),
             nav_search_open: false,
             nav_search_pending_clear: false,
-            detail_page: 0,
-            detail_selected: HashSet::new(),
-            detail_columns_open: false,
-            detail_show_description: true,
-            detail_show_category: true,
-            detail_show_material: true,
-            detail_show_quantity: true,
-            detail_show_status: true,
+            wristband_table: TableState::default(),
             wristband_name_input,
             wristband_description_input,
             wristband_category_input,
@@ -7155,11 +3743,6 @@ impl Shell {
             _material_observe: Subscription::new(|| {}),
             wristband_error: None,
             show_wristband_form: false,
-            table_columns_open: false,
-            show_organizer: true,
-            show_material: true,
-            show_quantity: true,
-            show_status: true,
             project_name_input,
             project_description_input,
             project_organizer_input,
@@ -7295,8 +3878,6 @@ impl Shell {
     }
 
     fn dismiss_menus(&mut self, cx: &mut Context<Self>) {
-        self.table_columns_open = false;
-        self.detail_columns_open = false;
         self.material_open = false;
         self.organizer_open = false;
         self.nav_search_open = false;
@@ -7305,31 +3886,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_table_columns(&mut self, cx: &mut Context<Self>) {
-        self.table_columns_open = !self.table_columns_open;
-        if self.table_columns_open {
-            self.detail_columns_open = false;
-            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        }
-        cx.notify();
-    }
-
-    fn toggle_table_column(&mut self, column: TableColumn, cx: &mut Context<Self>) {
-        match column {
-            TableColumn::Organizer => self.show_organizer = !self.show_organizer,
-            TableColumn::Material => self.show_material = !self.show_material,
-            TableColumn::Quantity => self.show_quantity = !self.show_quantity,
-            TableColumn::Status => self.show_status = !self.show_status,
-        }
-        cx.notify();
-    }
-
     fn refresh_overview(&mut self) {
         self.dashboard = self.service.dashboard().ok();
         self.projects = self.service.list_projects().unwrap_or_default();
         self.wristbands = self.service.all_wristbands().unwrap_or_default();
-        self.table_page = 0;
-        self.table_selected.clear();
+        self.project_table.page = 0;
+        self.project_table.selected.clear();
     }
 
     fn set_dashboard_range(&mut self, range: ChartRange, cx: &mut Context<Self>) {
@@ -7337,8 +3899,8 @@ impl Shell {
             return;
         }
         self.chart_range = range;
-        self.table_page = 0;
-        self.table_selected.clear();
+        self.project_table.page = 0;
+        self.project_table.selected.clear();
         cx.notify();
     }
 
@@ -7352,62 +3914,10 @@ impl Shell {
             .collect()
     }
 
-    fn toggle_detail_row(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.detail_selected.remove(&id) {
-            self.detail_selected.insert(id);
-        }
-        cx.notify();
-    }
-
-    fn toggle_detail_page(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        let all_selected = ids.iter().all(|id| self.detail_selected.contains(id));
-        if all_selected {
-            for id in ids {
-                self.detail_selected.remove(id);
-            }
-        } else {
-            for id in ids {
-                self.detail_selected.insert(id.clone());
-            }
-        }
-        cx.notify();
-    }
-
-    fn detail_set_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        if self.detail_page == page {
-            return;
-        }
-        self.detail_page = page;
-        cx.notify();
-    }
-
-    fn toggle_detail_columns(&mut self, cx: &mut Context<Self>) {
-        self.detail_columns_open = !self.detail_columns_open;
-        if self.detail_columns_open {
-            self.table_columns_open = false;
-            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        }
-        cx.notify();
-    }
-
-    fn toggle_detail_column(&mut self, column: DetailColumn, cx: &mut Context<Self>) {
-        match column {
-            DetailColumn::Description => {
-                self.detail_show_description = !self.detail_show_description
-            }
-            DetailColumn::Category => self.detail_show_category = !self.detail_show_category,
-            DetailColumn::Material => self.detail_show_material = !self.detail_show_material,
-            DetailColumn::Quantity => self.detail_show_quantity = !self.detail_show_quantity,
-            DetailColumn::Status => self.detail_show_status = !self.detail_show_status,
-        }
-        cx.notify();
-    }
-
     fn open_wristband_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_project.is_none() {
             return;
         }
-        self.detail_columns_open = false;
         self.show_new_project_form = false;
         self.new_project_error = None;
         if !self.panel_open {
@@ -7454,7 +3964,7 @@ impl Shell {
             .trim()
             .to_string();
         if name.is_empty() {
-            self.wristband_error = Some("projects.panel.nameRequired");
+            self.wristband_error = Some(control_label("projects.panel.nameRequired").to_string());
             let handle = self.wristband_name_input.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
             cx.notify();
@@ -7467,7 +3977,8 @@ impl Shell {
             .trim()
             .to_string();
         if category.is_empty() {
-            self.wristband_error = Some("projects.detail.categoryRequired");
+            self.wristband_error =
+                Some(control_label("projects.detail.categoryRequired").to_string());
             cx.notify();
             return;
         }
@@ -7478,7 +3989,8 @@ impl Shell {
             .trim()
             .to_string();
         if material.is_empty() {
-            self.wristband_error = Some("projects.detail.materialRequired");
+            self.wristband_error =
+                Some(control_label("projects.detail.materialRequired").to_string());
             cx.notify();
             return;
         }
@@ -7489,12 +4001,14 @@ impl Shell {
             .trim()
             .to_string();
         let Ok(quantity) = quantity_text.parse::<u32>() else {
-            self.wristband_error = Some("projects.detail.quantityInvalid");
+            self.wristband_error =
+                Some(control_label("projects.detail.quantityInvalid").to_string());
             cx.notify();
             return;
         };
         if quantity == 0 {
-            self.wristband_error = Some("projects.detail.quantityInvalid");
+            self.wristband_error =
+                Some(control_label("projects.detail.quantityInvalid").to_string());
             cx.notify();
             return;
         }
@@ -7521,42 +4035,13 @@ impl Shell {
                 self.close_panel();
                 self.refresh_overview();
                 let total = self.detail_filtered().len();
-                let pages = total.div_ceil(10).max(1);
-                self.detail_page = self.detail_page.min(pages - 1);
+                self.wristband_table.page =
+                    self.wristband_table.page.min(TableState::last_page(total));
             }
-            Err(_) => {
-                self.wristband_error = Some("projects.detail.failed");
-            }
-        }
-        cx.notify();
-    }
-
-    fn toggle_table_row(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.table_selected.remove(&id) {
-            self.table_selected.insert(id);
-        }
-        cx.notify();
-    }
-
-    fn toggle_table_page(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        let all_selected = ids.iter().all(|id| self.table_selected.contains(id));
-        if all_selected {
-            for id in ids {
-                self.table_selected.remove(id);
-            }
-        } else {
-            for id in ids {
-                self.table_selected.insert(id.clone());
+            Err(error) => {
+                self.wristband_error = Some(i18n::translate_error(&error, Lang::En));
             }
         }
-        cx.notify();
-    }
-
-    fn set_table_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        if self.table_page == page {
-            return;
-        }
-        self.table_page = page;
         cx.notify();
     }
 
@@ -7588,27 +4073,12 @@ impl Shell {
         } else {
             WizardStep::Canvas
         };
-        self.detail_selected.clear();
-        self.detail_selected.insert(item_id);
-        self.detail_columns_open = false;
+        self.wristband_table.selected.clear();
+        self.wristband_table.selected.insert(item_id);
         self.status_context = item_name.into();
         self.commit_nav_history(before);
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
         cx.notify();
-    }
-
-    fn load_wristband_rows(&mut self) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        self.detail_rows = if self.detail_data.as_ref().and_then(|d| d.source).is_some() {
-            self.service
-                .data_rows(&id, 0, 10)
-                .map(|page| page.rows)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
     }
 
     fn leave_wristband(&mut self) {
@@ -7695,432 +4165,49 @@ impl Shell {
         self.load_wristband_rows();
     }
 
-    fn handle_artwork_path(&mut self, path: String, cx: &mut Context<Self>) {
-        if std::fs::metadata(&path)
-            .map(|metadata| metadata.len() > 5 * 1024 * 1024)
-            .unwrap_or(false)
-        {
-            self.artwork_error = Some("projects.detail.artworkTooLarge");
-            cx.notify();
+    fn choose_wristband_file(&self, kind: WristbandFile, cx: &mut Context<Self>) {
+        let Some(wristband_id) = self.open_wristband.clone() else {
+            return;
+        };
+        if self.canvas_locked() {
             return;
         }
-        match self.service.inspect_artwork(&path) {
-            Ok(info) => {
-                self.pending_fit = if info.exact {
-                    ArtworkFitDto::Exact
-                } else {
-                    ArtworkFitDto::Fill
-                };
-                let image = match info.kind {
-                    ArtworkKindDto::Pdf => None,
-                    ArtworkKindDto::Png => std::fs::read(&path)
-                        .ok()
-                        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes))),
-                    ArtworkKindDto::Jpeg => std::fs::read(&path)
-                        .ok()
-                        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes))),
-                };
-                self.pending_artwork = Some(PendingArtwork { path, info, image });
-                self.artwork_error = None;
-            }
-            Err(_) => self.artwork_error = Some("projects.detail.artworkFailed"),
-        }
-        cx.notify();
-    }
-
-    fn handle_data_path(&mut self, path: String, cx: &mut Context<Self>) {
-        match self.service.preview_data_file(&path) {
-            Ok(preview) => {
-                self.pending_data = Some(PendingDataImport {
-                    has_header: preview.has_header,
-                    preview,
-                    path,
-                });
-                self.data_error = None;
-            }
-            Err(error) => self.data_error = Some(i18n::translate_error(&error, Lang::En)),
-        }
-        cx.notify();
-    }
-
-    fn choose_artwork_file(&mut self, cx: &mut Context<Self>) {
-        if self.open_wristband.is_none() {
-            return;
-        }
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let path = path.to_string_lossy().into_owned();
-            this.update(cx, |this, cx| this.handle_artwork_path(path, cx))
-                .ok();
+            let result = picker.await;
+            this.update(cx, |s, cx| {
+                if s.open_wristband.as_ref() != Some(&wristband_id) || s.canvas_locked() {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            let path = path.to_string_lossy().into_owned();
+                            match kind {
+                                WristbandFile::Artwork => s.handle_artwork_path(path, cx),
+                                WristbandFile::Data => s.handle_data_path(path, cx),
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        let message = Some(control_label("common.filePickerError").to_string());
+                        match kind {
+                            WristbandFile::Artwork => s.artwork_error = message,
+                            WristbandFile::Data => s.data_error = message,
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
         })
         .detach();
-    }
-
-    fn set_pending_fit(&mut self, fit: ArtworkFitDto, cx: &mut Context<Self>) {
-        self.pending_fit = fit;
-        cx.notify();
-    }
-
-    fn confirm_import_artwork(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        let Some(pending) = self.pending_artwork.clone() else {
-            return;
-        };
-        let fit = if pending.info.exact {
-            None
-        } else {
-            Some(self.pending_fit)
-        };
-        match self.service.import_artwork(&id, &pending.path, fit) {
-            Ok(artwork) => {
-                self.detail_artwork = Some(artwork);
-                self.pending_artwork = None;
-                self.artwork_error = None;
-                self.refresh_canvas_preview();
-            }
-            Err(_) => self.artwork_error = Some("projects.detail.artworkFailed"),
-        }
-        cx.notify();
-    }
-
-    fn cancel_pending_artwork(&mut self, cx: &mut Context<Self>) {
-        self.pending_artwork = None;
-        self.artwork_error = None;
-        cx.notify();
-    }
-
-    fn remove_artwork(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.open_wristband.clone()
-            && self.service.remove_artwork(&id).is_ok()
-        {
-            self.detail_artwork = None;
-            self.refresh_canvas_preview();
-        }
-        cx.notify();
-    }
-
-    fn canvas_locked(&self) -> bool {
-        self.detail_data
-            .as_ref()
-            .map(|data| data.locked)
-            .unwrap_or(false)
-    }
-
-    fn refresh_canvas_preview(&mut self) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        let rows = self
-            .detail_data
-            .as_ref()
-            .map(|data| data.row_count)
-            .unwrap_or(0);
-        if rows > 0 {
-            match self
-                .service
-                .record_preview(&id, 1, 1600, self.canvas_elements.clone())
-            {
-                Ok((bytes, problems)) => {
-                    self.canvas_preview =
-                        Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-                    self.canvas_problems = problems;
-                    self.canvas_error = None;
-                }
-                Err(error) => {
-                    self.canvas_error = Some(i18n::translate_error(&error, Lang::En));
-                }
-            }
-        } else if self.detail_artwork.is_some() {
-            match self.service.preview_png(&id, 1600) {
-                Ok(bytes) => {
-                    self.canvas_preview =
-                        Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-                    self.canvas_problems.clear();
-                    self.canvas_error = None;
-                }
-                Err(error) => {
-                    self.canvas_error = Some(i18n::translate_error(&error, Lang::En));
-                }
-            }
-        } else {
-            self.canvas_preview = None;
-            self.canvas_problems.clear();
-        }
-    }
-
-    fn sync_canvas_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let values = self
-            .canvas_selected
-            .and_then(|ix| self.canvas_elements.get(ix))
-            .map(|element| (element.x_mm, element.y_mm, element.width_mm));
-        let (x, y, w) = match values {
-            Some((x, y, w)) => (canvas_fmt_mm(x), canvas_fmt_mm(y), canvas_fmt_mm(w)),
-            None => (String::new(), String::new(), String::new()),
-        };
-        self.canvas_x_input
-            .update(cx, |state, cx| state.set_value(x, window, cx));
-        self.canvas_y_input
-            .update(cx, |state, cx| state.set_value(y, window, cx));
-        self.canvas_w_input
-            .update(cx, |state, cx| state.set_value(w, window, cx));
-    }
-
-    fn apply_canvas_inputs(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        let Some(ix) = self.canvas_selected else {
-            return;
-        };
-        if self.canvas_locked() {
-            return;
-        }
-        let parse = |input: &Entity<InputState>| input.read(cx).value().trim().parse::<f64>().ok();
-        let x = parse(&self.canvas_x_input);
-        let y = parse(&self.canvas_y_input);
-        let w = parse(&self.canvas_w_input);
-        if let Some(element) = self.canvas_elements.get_mut(ix) {
-            if let Some(x) = x {
-                element.x_mm = canvas_round_mm(x.clamp(-225.0, 450.0));
-            }
-            if let Some(y) = y {
-                element.y_mm = canvas_round_mm(y.clamp(-20.0, 40.0));
-            }
-            if let Some(w) = w {
-                element.width_mm = canvas_round_mm(w.clamp(1.0, 225.0));
-            }
-        }
-        if refresh {
-            self.refresh_canvas_preview();
-        }
-        cx.notify();
-    }
-
-    fn select_canvas_element(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix < self.canvas_elements.len() {
-            self.canvas_selected = Some(ix);
-            self.sync_canvas_inputs(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn delete_canvas_element(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.canvas_selected else {
-            return;
-        };
-        if self.canvas_locked() || ix >= self.canvas_elements.len() {
-            return;
-        }
-        self.canvas_elements.remove(ix);
-        self.canvas_selected = if self.canvas_elements.is_empty() {
-            None
-        } else {
-            Some(ix.min(self.canvas_elements.len() - 1))
-        };
-        self.refresh_canvas_preview();
-        self.sync_canvas_inputs(window, cx);
-        cx.notify();
-    }
-
-    fn toggle_canvas_add(&mut self, cx: &mut Context<Self>) {
-        self.canvas_add_open = !self.canvas_add_open;
-        cx.notify();
-    }
-
-    fn add_canvas_element(
-        &mut self,
-        column: String,
-        preset: PresetDto,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        if self.canvas_locked() || self.canvas_elements.len() >= 20 {
-            return;
-        }
-        match self
-            .service
-            .presets(&id, preset, &column, false, &self.canvas_elements)
-        {
-            Ok(mut elements) => {
-                let start = self.canvas_elements.len();
-                self.canvas_elements.append(&mut elements);
-                if self.canvas_elements.len() > start {
-                    self.canvas_selected = Some(start);
-                }
-                self.canvas_add_open = false;
-                self.canvas_error = None;
-                self.refresh_canvas_preview();
-                self.sync_canvas_inputs(window, cx);
-            }
-            Err(error) => {
-                self.canvas_error = Some(i18n::translate_error(&error, Lang::En));
-            }
-        }
-        cx.notify();
-    }
-
-    fn save_canvas_layout(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        if self.canvas_locked() {
-            return;
-        }
-        match self.service.save_layout(&id, self.canvas_elements.clone()) {
-            Ok(layout) => {
-                self.canvas_elements = layout.elements.clone();
-                self.canvas_saved = layout.elements;
-                self.canvas_error = None;
-                self.refresh_canvas_preview();
-            }
-            Err(error) => {
-                self.canvas_error = Some(i18n::translate_error(&error, Lang::En));
-            }
-        }
-        cx.notify();
-    }
-
-    fn set_imported_fit(&mut self, fit: ArtworkFitDto, cx: &mut Context<Self>) {
-        if self.detail_artwork.as_ref().map(|artwork| artwork.fit) == Some(fit) {
-            return;
-        }
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        match self.service.set_artwork_fit(&id, fit) {
-            Ok(artwork) => {
-                self.detail_artwork = Some(artwork);
-                self.refresh_canvas_preview();
-            }
-            Err(error) => {
-                self.canvas_error = Some(i18n::translate_error(&error, Lang::En));
-            }
-        }
-        cx.notify();
-    }
-
-    fn begin_canvas_drag(
-        &mut self,
-        ix: usize,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.canvas_locked() || ix >= self.canvas_elements.len() {
-            return;
-        }
-        self.canvas_selected = Some(ix);
-        let group = self.canvas_elements[ix].group.clone();
-        let indices: Vec<usize> = match &group {
-            Some(group) => (0..self.canvas_elements.len())
-                .filter(|&i| self.canvas_elements[i].group.as_deref() == Some(group.as_str()))
-                .collect(),
-            None => vec![ix],
-        };
-        let orig = indices
-            .iter()
-            .map(|&i| (self.canvas_elements[i].x_mm, self.canvas_elements[i].y_mm))
-            .collect();
-        self.canvas_drag = Some(CanvasDrag {
-            indices,
-            start: position,
-            orig,
-        });
-        self.sync_canvas_inputs(window, cx);
-        cx.notify();
-    }
-
-    fn drag_canvas_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drag) = &self.canvas_drag else {
-            return;
-        };
-        let Some(bounds) = *self.canvas_bounds.borrow() else {
-            return;
-        };
-        let width_px = f32::from(bounds.size.width);
-        let height_px = f32::from(bounds.size.height);
-        if width_px <= 0.0 || height_px <= 0.0 {
-            return;
-        }
-        let dx = f64::from(position.x - drag.start.x) * 225.0 / f64::from(width_px);
-        let dy = f64::from(position.y - drag.start.y) * 20.0 / f64::from(height_px);
-        for (k, &ix) in drag.indices.iter().enumerate() {
-            let (ox, oy) = drag.orig[k];
-            if let Some(element) = self.canvas_elements.get_mut(ix) {
-                element.x_mm = canvas_round_mm((ox + dx).clamp(-225.0, 450.0));
-                element.y_mm = canvas_round_mm((oy + dy).clamp(-20.0, 40.0));
-            }
-        }
-        cx.notify();
-    }
-
-    fn end_canvas_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas_drag.take().is_some() {
-            self.refresh_canvas_preview();
-            self.sync_canvas_inputs(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn canvas_viewport_size(&self) -> (f64, f64) {
-        match &*self.canvas_viewport_bounds.borrow() {
-            Some(bounds) => (f64::from(bounds.size.width), f64::from(bounds.size.height)),
-            None => (1200.0, CANVAS_VIEWPORT_H),
-        }
-    }
-
-    fn canvas_fit_width(&self) -> f64 {
-        (self.canvas_viewport_size().0 - CANVAS_FIT_PAD).max(200.0)
-    }
-
-    fn set_canvas_tool(&mut self, tool: CanvasTool, cx: &mut Context<Self>) {
-        self.canvas_tool = tool;
-        cx.notify();
-    }
-
-    fn deselect_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas_selected.take().is_some() {
-            self.sync_canvas_inputs(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn begin_canvas_pan(&mut self, position: Point<Pixels>, _cx: &mut Context<Self>) {
-        if self.canvas_tool == CanvasTool::Hand {
-            self.canvas_pan_drag = Some((position, self.canvas_pan_x, self.canvas_pan_y));
-        }
-    }
-
-    fn pan_canvas_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some((start, pan_x, pan_y)) = self.canvas_pan_drag else {
-            return;
-        };
-        self.canvas_pan_x = pan_x + f64::from(position.x - start.x);
-        self.canvas_pan_y = pan_y + f64::from(position.y - start.y);
-        cx.notify();
-    }
-
-    fn pan_canvas_by(&mut self, delta_x: f64, delta_y: f64, cx: &mut Context<Self>) {
-        self.canvas_pan_x -= delta_x;
-        self.canvas_pan_y -= delta_y;
-        cx.notify();
-    }
-
-    fn end_canvas_pan(&mut self) {
-        self.canvas_pan_drag = None;
     }
 
     fn nav_location(&self) -> NavLocation {
@@ -8237,9 +4324,8 @@ impl Shell {
                 self.leave_wristband();
                 self.open_wristband = Some(wristband_id.clone());
                 self.load_wristband_detail();
-                self.detail_selected.clear();
-                self.detail_selected.insert(wristband_id);
-                self.detail_columns_open = false;
+                self.wristband_table.selected.clear();
+                self.wristband_table.selected.insert(wristband_id);
             }
             self.wizard_step = location.wizard_step;
             if self.wizard_step == WizardStep::Preview {
@@ -8343,463 +4429,6 @@ impl Shell {
         }
     }
 
-    fn refresh_merge_preview(&mut self) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        self.merge_error = None;
-        self.merge_plan = match self.service.generate_plan(&id) {
-            Ok(plan) => Some(plan),
-            Err(error) => {
-                self.merge_error = Some(i18n::translate_error(&error, Lang::En));
-                None
-            }
-        };
-        self.merge_preview = None;
-        self.merge_problems.clear();
-        let rows = self
-            .detail_data
-            .as_ref()
-            .map(|data| data.row_count)
-            .unwrap_or(0);
-        if rows > 0 {
-            match self
-                .service
-                .record_preview(&id, 1, 1600, self.canvas_saved.clone())
-            {
-                Ok((bytes, problems)) => {
-                    self.merge_preview = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-                    self.merge_problems = problems;
-                }
-                Err(error) => {
-                    self.merge_error = Some(i18n::translate_error(&error, Lang::En));
-                }
-            }
-        } else if self.detail_artwork.is_some() {
-            match self.service.preview_png(&id, 1600) {
-                Ok(bytes) => {
-                    self.merge_preview = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-                    self.merge_problems.clear();
-                }
-                Err(error) => {
-                    self.merge_error = Some(i18n::translate_error(&error, Lang::En));
-                }
-            }
-        } else {
-            self.merge_preview = None;
-            self.merge_problems.clear();
-        }
-    }
-
-    fn run_merge(&mut self, scope: ScopeDto, cx: &mut Context<Self>) {
-        let (Some(id), Some(plan)) = (self.open_wristband.clone(), self.merge_plan.as_ref()) else {
-            return;
-        };
-        if self.printing.is_some()
-            || plan.missing_input.is_some()
-            || !self.merge_problems.is_empty()
-            || self.merge_preview.is_none()
-        {
-            return;
-        }
-        let sheets = if scope == ScopeDto::Reprint {
-            let Some(max) = plan.reprint_sheets else {
-                return;
-            };
-            let parsed = self
-                .reprint_sheet_input
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<u32>();
-            let Some(sheet) = parsed.ok().filter(|n| (1..=max).contains(n)) else {
-                self.merge_error = Some(i18n::translate(
-                    Lang::En,
-                    "print.sheetRange",
-                    &[("max", i18n::P::N(max.into()))],
-                ));
-                cx.notify();
-                return;
-            };
-            Some(SheetRangeDto {
-                first: sheet,
-                last: sheet,
-            })
-        } else {
-            None
-        };
-        self.merge_error = None;
-        self.print_outcomes.remove(&id);
-        self.printing = Some(id.clone());
-        cx.notify();
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        let service = self.service.clone();
-        cx.spawn(async move |this, cx| {
-            let folder = match receiver.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                _ => None,
-            };
-            let Some(folder) = folder else {
-                this.update(cx, |this, cx| {
-                    this.printing = None;
-                    cx.notify();
-                })
-                .ok();
-                return;
-            };
-            let band = id.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    service.generate(
-                        &band,
-                        &folder.to_string_lossy(),
-                        scope,
-                        sheets,
-                        false,
-                        &|_| {},
-                    )
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.printing = None;
-                let outcome = result
-                    .map(|result| {
-                        let key = if scope == ScopeDto::Reprint {
-                            "print.sheetDone"
-                        } else {
-                            "print.batchDone"
-                        };
-                        i18n::translate(
-                            Lang::En,
-                            key,
-                            &[
-                                ("sheet", i18n::P::N(result.first_sheet.into())),
-                                ("path", i18n::P::S(&result.pdf_path)),
-                            ],
-                        )
-                    })
-                    .map_err(|error| i18n::translate_error(&error, Lang::En));
-                if outcome.is_ok() {
-                    this.refresh_overview();
-                    if this.section != SidebarSection::Projects {
-                        this.records.update(cx, |r, cx| r.open(this.section, cx));
-                    }
-                    if this.open_wristband.as_ref() == Some(&id) {
-                        this.detail_data = this.service.data(&id).ok();
-                        this.refresh_merge_preview();
-                    }
-                }
-                this.print_outcomes.insert(id, outcome);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn set_canvas_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
-        self.canvas_zoom = zoom.clamp(0.1, 8.0);
-        cx.notify();
-    }
-
-    fn zoom_canvas_by(&mut self, factor: f64, cx: &mut Context<Self>) {
-        let zoom = self.canvas_zoom * factor;
-        self.set_canvas_zoom(zoom, cx);
-    }
-
-    fn canvas_zoom_at(&mut self, position: Point<Pixels>, factor: f64, cx: &mut Context<Self>) {
-        let (vw, vh) = self.canvas_viewport_size();
-        let (ox, oy) = match &*self.canvas_viewport_bounds.borrow() {
-            Some(bounds) => (f64::from(bounds.origin.x), f64::from(bounds.origin.y)),
-            None => (0.0, 0.0),
-        };
-        let fit_w = self.canvas_fit_width();
-        let old_w = fit_w * self.canvas_zoom;
-        let old_h = old_w * 20.0 / 225.0;
-        let old_left = (vw - old_w) / 2.0 + self.canvas_pan_x;
-        let old_top = (vh - old_h) / 2.0 + self.canvas_pan_y;
-        let px = f64::from(position.x) - ox;
-        let py = f64::from(position.y) - oy;
-        let fx = if old_w > 0.0 {
-            (px - old_left) / old_w
-        } else {
-            0.5
-        };
-        let fy = if old_h > 0.0 {
-            (py - old_top) / old_h
-        } else {
-            0.5
-        };
-        let new_zoom = (self.canvas_zoom * factor).clamp(0.1, 8.0);
-        let new_w = fit_w * new_zoom;
-        let new_h = new_w * 20.0 / 225.0;
-        self.canvas_pan_x = px - fx * new_w - (vw - new_w) / 2.0;
-        self.canvas_pan_y = py - fy * new_h - (vh - new_h) / 2.0;
-        self.canvas_zoom = new_zoom;
-        cx.notify();
-    }
-
-    fn fit_canvas_view(&mut self, cx: &mut Context<Self>) {
-        self.canvas_zoom = 1.0;
-        self.canvas_pan_x = 0.0;
-        self.canvas_pan_y = 0.0;
-        cx.notify();
-    }
-
-    fn actual_canvas_view(&mut self, cx: &mut Context<Self>) {
-        self.canvas_zoom = (CANVAS_ACTUAL_WIDTH_PX / self.canvas_fit_width()).clamp(0.1, 8.0);
-        self.canvas_pan_x = 0.0;
-        self.canvas_pan_y = 0.0;
-        cx.notify();
-    }
-
-    fn open_canvas_context(
-        &mut self,
-        element: Option<usize>,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(ix) = element {
-            self.select_canvas_element(ix, window, cx);
-        }
-        let (ox, oy, ew, eh) = match &*self.canvas_editor_bounds.borrow() {
-            Some(bounds) => (
-                f64::from(bounds.origin.x),
-                f64::from(bounds.origin.y),
-                f64::from(bounds.size.width),
-                f64::from(bounds.size.height),
-            ),
-            None => (0.0, 0.0, 1200.0, 800.0),
-        };
-        let x = (f64::from(position.x) - ox).clamp(0.0, (ew - 196.0).max(0.0)) as f32;
-        let y = (f64::from(position.y) - oy).clamp(0.0, (eh - 180.0).max(0.0)) as f32;
-        self.canvas_context = Some(CanvasContext { x, y, element });
-        cx.notify();
-    }
-
-    fn close_canvas_context(&mut self, cx: &mut Context<Self>) {
-        if self.canvas_context.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn move_canvas_element(&mut self, ix: usize, forward: bool, cx: &mut Context<Self>) {
-        if self.canvas_locked() {
-            return;
-        }
-        let target = if forward {
-            ix + 1
-        } else {
-            ix.checked_sub(1).unwrap_or(usize::MAX)
-        };
-        if target >= self.canvas_elements.len() {
-            return;
-        }
-        self.canvas_elements.swap(ix, target);
-        self.canvas_selected = Some(target);
-        self.refresh_canvas_preview();
-        cx.notify();
-    }
-
-    fn send_canvas_element_to(&mut self, ix: usize, front: bool, cx: &mut Context<Self>) {
-        if self.canvas_locked() || ix >= self.canvas_elements.len() {
-            return;
-        }
-        let element = self.canvas_elements.remove(ix);
-        if front {
-            self.canvas_elements.push(element);
-            self.canvas_selected = Some(self.canvas_elements.len() - 1);
-        } else {
-            self.canvas_elements.insert(0, element);
-            self.canvas_selected = Some(0);
-        }
-        self.refresh_canvas_preview();
-        cx.notify();
-    }
-
-    fn duplicate_canvas_element(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas_locked()
-            || ix >= self.canvas_elements.len()
-            || self.canvas_elements.len() >= 20
-        {
-            return;
-        }
-        let mut copy = self.canvas_elements[ix].clone();
-        let mut id = format!("el-dup-{ix}");
-        while self.canvas_elements.iter().any(|e| e.id == id) {
-            id.push('x');
-        }
-        copy.id = id;
-        copy.x_mm = (copy.x_mm + 3.0).clamp(-225.0, 450.0);
-        copy.y_mm = (copy.y_mm + 2.0).clamp(-20.0, 40.0);
-        self.canvas_elements.insert(ix + 1, copy);
-        self.canvas_selected = Some(ix + 1);
-        self.refresh_canvas_preview();
-        self.sync_canvas_inputs(window, cx);
-        cx.notify();
-    }
-
-    fn choose_data_file(&mut self, cx: &mut Context<Self>) {
-        if self.open_wristband.is_none() {
-            return;
-        }
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let path = path.to_string_lossy().into_owned();
-            this.update(cx, |this, cx| this.handle_data_path(path, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    fn toggle_pending_data_header(&mut self, cx: &mut Context<Self>) {
-        if let Some(pending) = &mut self.pending_data {
-            pending.has_header = !pending.has_header;
-        }
-        cx.notify();
-    }
-
-    fn confirm_import_data(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        let Some(pending) = self.pending_data.clone() else {
-            return;
-        };
-        match self
-            .service
-            .import_data_file(&id, &pending.path, pending.has_header)
-        {
-            Ok(data) => {
-                self.detail_data = Some(data);
-                self.pending_data = None;
-                self.data_error = None;
-                self.load_wristband_rows();
-                self.refresh_canvas_preview();
-            }
-            Err(error) => self.data_error = Some(i18n::translate_error(&error, Lang::En)),
-        }
-        cx.notify();
-    }
-
-    fn cancel_pending_data(&mut self, cx: &mut Context<Self>) {
-        self.pending_data = None;
-        self.data_error = None;
-        cx.notify();
-    }
-
-    fn open_data_create(&mut self, cx: &mut Context<Self>) {
-        self.generator_error = None;
-        self.data_create_open = true;
-        self.data_error = None;
-        cx.notify();
-    }
-
-    fn close_data_create(&mut self, cx: &mut Context<Self>) {
-        self.data_create_open = false;
-        self.data_error = None;
-        cx.notify();
-    }
-
-    fn set_data_create_kind(&mut self, kind: DataCreateKind, cx: &mut Context<Self>) {
-        self.generator_error = None;
-        self.data_error = None;
-        self.data_create_kind = kind;
-        cx.notify();
-    }
-
-    fn create_data_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.open_wristband.clone() else {
-            return;
-        };
-        let name = self
-            .data_column_name_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        self.generator_error = None;
-        self.data_error = None;
-        if name.is_empty() {
-            self.generator_error = Some("projects.panel.nameRequired");
-            window.focus(&self.data_column_name_input.focus_handle(cx), cx);
-            cx.notify();
-            return;
-        }
-        let prefix = self.data_prefix_input.read(cx).value().trim().to_owned();
-        let number = |input: &Entity<InputState>, range: std::ops::RangeInclusive<u32>, key| {
-            input
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|n| range.contains(n))
-                .ok_or((input.clone(), key))
-        };
-        let kind = (|| {
-            Ok(match self.data_create_kind {
-                DataCreateKind::Uid => ColumnKindDto::Uid {
-                    prefix,
-                    length: number(&self.data_length_input, 4..=10, "error.data.hexLength")?,
-                },
-                DataCreateKind::Sequential => ColumnKindDto::Sequential {
-                    prefix,
-                    digits: number(&self.data_digits_input, 1..=6, "error.data.digits")?,
-                    start: number(
-                        &self.data_start_input,
-                        0..=999_999,
-                        "error.data.firstNumber",
-                    )?,
-                },
-                DataCreateKind::Static => ColumnKindDto::Static {
-                    value: self.data_value_input.read(cx).value().trim().to_owned(),
-                },
-            })
-        })();
-        let kind = match kind {
-            Ok(kind) => kind,
-            Err((field, key)) => {
-                self.generator_error = Some(key);
-                window.focus(&field.focus_handle(cx), cx);
-                cx.notify();
-                return;
-            }
-        };
-        match self
-            .service
-            .create_data(&id, vec![ColumnInput { name, kind }], None)
-        {
-            Ok(data) => {
-                self.detail_data = Some(data);
-                self.data_create_open = false;
-                self.data_error = None;
-                self.load_wristband_rows();
-                self.refresh_canvas_preview();
-            }
-            Err(error) => self.data_error = Some(i18n::translate_error(&error, Lang::En)),
-        }
-        cx.notify();
-    }
-
     fn choose_project_import(&mut self, cx: &mut Context<Self>) {
         if self.project_transfer.pending() {
             return;
@@ -8834,7 +4463,7 @@ impl Shell {
                     None => ProjectTransfer::Idle,
                 },
                 _ => ProjectTransfer::Finished(Err(
-                    control_label("projectFile.pickerError").to_string()
+                    control_label("common.filePickerError").to_string()
                 )),
             };
             this.update(cx, |this, cx| {
@@ -8924,7 +4553,7 @@ impl Shell {
                 .to_string())),
                 Ok(Ok(None)) => ProjectTransfer::Idle,
                 _ => ProjectTransfer::Finished(Err(
-                    control_label("projectFile.pickerError").to_string()
+                    control_label("common.filePickerError").to_string()
                 )),
             };
             this.update(cx, |this, cx| {
@@ -8952,9 +4581,8 @@ impl Shell {
         self.open_project = Some(id);
         self.leave_wristband();
         self.section = SidebarSection::Projects;
-        self.table_selected.clear();
-        self.table_selected.insert(project_id);
-        self.table_columns_open = false;
+        self.project_table.selected.clear();
+        self.project_table.selected.insert(project_id);
         self.status_context = project_name.into();
         self.commit_nav_history(before);
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
@@ -9083,7 +4711,7 @@ impl Shell {
                 self.panel_epoch = self.panel_epoch.wrapping_add(1);
                 self.panel_anim_from = self.panel_width;
                 self.refresh_overview();
-                self.table_selected.insert(project.id.clone());
+                self.project_table.selected.insert(project.id.clone());
                 self.status_context = project.name.clone().into();
             }
             Err(error) => {
@@ -9493,14 +5121,6 @@ impl Render for Shell {
         let peek_active = (self.peek_sidebar && (!self.sidebar_open || compact_form))
             || (self.peek_panel && !self.panel_open);
         let peek_scrim = cx.theme().background.opacity(0.62);
-        let organizers = distinct_organizers(&self.projects);
-        let materials = distinct_materials(&self.wristbands);
-        let detail_project_name: String = self
-            .open_project
-            .as_ref()
-            .and_then(|id| self.projects.iter().find(|p| &p.id == id))
-            .map(|project| project.name.clone())
-            .unwrap_or_default();
         if self.nav_search_pending_clear {
             self.nav_search_pending_clear = false;
             self.nav_search_input
@@ -9543,13 +5163,7 @@ impl Render for Shell {
             projects: &self.projects,
             range: self.chart_range,
             wristbands: &self.wristbands,
-            table_page: self.table_page,
-            table_selected: &self.table_selected,
-            table_columns_open: self.table_columns_open,
-            show_organizer: self.show_organizer,
-            show_material: self.show_material,
-            show_quantity: self.show_quantity,
-            show_status: self.show_status,
+            project_table: &self.project_table,
             open_project: self
                 .open_project
                 .as_ref()
@@ -9558,21 +5172,14 @@ impl Render for Shell {
                 .open_wristband
                 .as_ref()
                 .and_then(|id| self.wristbands.iter().find(|w| &w.id == id)),
-            detail_page: self.detail_page,
-            detail_selected: &self.detail_selected,
-            detail_columns_open: self.detail_columns_open,
-            detail_show_description: self.detail_show_description,
-            detail_show_category: self.detail_show_category,
-            detail_show_material: self.detail_show_material,
-            detail_show_quantity: self.detail_show_quantity,
-            detail_show_status: self.detail_show_status,
+            wristband_table: &self.wristband_table,
             detail_artwork: self.detail_artwork.as_ref(),
             detail_data: self.detail_data.as_ref(),
             detail_rows: &self.detail_rows,
             pending_artwork: self.pending_artwork.as_ref(),
             pending_fit: self.pending_fit,
             pending_data: self.pending_data.as_ref(),
-            artwork_error: self.artwork_error,
+            artwork_error: self.artwork_error.as_deref(),
             data_error: self.data_error.as_deref(),
             generator_error: self.generator_error,
             data_create_open: self.data_create_open,
@@ -9755,28 +5362,7 @@ impl Render for Shell {
                             .h_full()
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .child(workspace_panel(
-                                self.show_new_project_form,
-                                &self.project_name_input,
-                                &self.project_description_input,
-                                &self.project_organizer_input,
-                                &organizers,
-                                self.organizer_open,
-                                self.new_project_error.as_deref(),
-                                self.show_wristband_form,
-                                &self.wristband_name_input,
-                                &self.wristband_description_input,
-                                &self.wristband_category_input,
-                                &self.wristband_material_input,
-                                &self.wristband_quantity_input,
-                                &materials,
-                                self.material_open,
-                                self.wristband_error,
-                                &detail_project_name,
-                                panel_width,
-                                cx,
-                                &shell,
-                            ))
+                            .child(self.render_panel(panel_width, cx, &shell))
                             .with_animation(
                                 format!(
                                     "panel-pane-width-{}-{}",
@@ -9854,28 +5440,7 @@ impl Render for Shell {
                             .top(TITLE_BAR_H + NAV_BAR_H)
                             .bottom(px(28.))
                             .overflow_hidden()
-                            .child(workspace_panel(
-                                self.show_new_project_form,
-                                &self.project_name_input,
-                                &self.project_description_input,
-                                &self.project_organizer_input,
-                                &organizers,
-                                self.organizer_open,
-                                self.new_project_error.as_deref(),
-                                self.show_wristband_form,
-                                &self.wristband_name_input,
-                                &self.wristband_description_input,
-                                &self.wristband_category_input,
-                                &self.wristband_material_input,
-                                &self.wristband_quantity_input,
-                                &materials,
-                                self.material_open,
-                                self.wristband_error,
-                                &detail_project_name,
-                                panel_width,
-                                cx,
-                                &shell,
-                            ))
+                            .child(self.render_panel(panel_width, cx, &shell))
                             .with_animation(
                                 "peek-panel-slide",
                                 Animation::new(Duration::from_millis(180))
@@ -9891,963 +5456,4 @@ impl Render for Shell {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt};
-    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions};
-    use kemxtri_host::state::AppState;
-    use std::sync::{Arc, Mutex};
-
-    fn test_state(dir: &std::path::Path) -> Arc<AppState> {
-        std::fs::create_dir_all(dir).unwrap();
-        let mut conn = kemxtri_host::db::open_database(&dir.join("kemxtri.db")).unwrap();
-        kemxtri_host::db::migrate(
-            &mut conn,
-            &kemxtri_host::db::all_migrations(),
-            &kemxtri_kernel::clock::SystemClock,
-        )
-        .unwrap();
-        Arc::new(AppState {
-            db: Mutex::new(conn),
-            data_dir: dir.to_path_buf(),
-            assets_dir: dir.join("assets"),
-            generation: Default::default(),
-            pending_files: Default::default(),
-        })
-    }
-
-    fn test_band(service: &Service, project: &str, name: &str, quantity: u32) -> WristbandDto {
-        service
-            .create_wristband(
-                project,
-                WristbandInput {
-                    name: name.into(),
-                    category: "Day".into(),
-                    description: String::new(),
-                    material: "Tyvek".into(),
-                    quantity,
-                    security_cut: SecurityCutDto::Left,
-                },
-            )
-            .unwrap()
-    }
-
-    async fn operator_window(
-        service: Service,
-        dir: &Path,
-        height: f32,
-        cx: &mut TestAppContext,
-    ) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {
-        let settings_path = dir.join("settings.json");
-        cx.update(gpui_kit::init);
-        cx.update(move |cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Default::default(),
-                        gpui_kit::size(px(1280.), px(height)),
-                    ))),
-                    ..gpui_kit::component::TitleBar::window_options()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| Shell::new(window, cx, service, settings_path, ThemeChoice::Light))
-                },
-            )
-        })
-        .await
-        .expect("open operator window")
-    }
-
-    fn tab_to(window: &mut Window, id: &str, cx: &mut App) {
-        let id: SharedString = id.to_owned().into();
-        for _ in 0..100 {
-            if window.find(id.clone()).focused() == Some(true) {
-                return;
-            }
-            window.press("tab", cx);
-        }
-        panic!("Tab did not reach {id}");
-    }
-
-    #[gpui_kit::test]
-    async fn operator_selects_a_single_reprint_from_the_window(cx: &mut TestAppContext) {
-        use gpui_kit::test::TestAppContextExt as _;
-        use kemxtri_engine::raster::{HayroRasterizer, Rasterizer};
-        use kemxtri_engine::wristband::{WristbandScene, render_wristband_pdf};
-        let fixture = tempfile::tempdir().unwrap();
-        let dir = fixture.path();
-        let service = Service::new(test_state(dir));
-        let project = service
-            .create_project("Gate".into(), String::new(), String::new())
-            .unwrap();
-        let band = service
-            .create_wristband(
-                &project.id,
-                WristbandInput {
-                    name: "Friday".into(),
-                    category: "Day".into(),
-                    description: String::new(),
-                    material: "Tyvek".into(),
-                    quantity: 65,
-                    security_cut: SecurityCutDto::Left,
-                },
-            )
-            .unwrap();
-        let artwork = dir.join("template.pdf");
-        std::fs::write(
-            &artwork,
-            render_wristband_pdf(&WristbandScene::default(), false).unwrap(),
-        )
-        .unwrap();
-        let artwork = artwork.to_str().unwrap();
-        service.inspect_artwork(artwork).unwrap();
-        service.import_artwork(&band.id, artwork, None).unwrap();
-        let csv = dir.join("tickets.csv");
-        let rows: Vec<_> = (1..=65).map(|n| format!("{n:06}")).collect();
-        std::fs::write(&csv, format!("Code\n{}", rows.join("\n"))).unwrap();
-        let csv = csv.to_str().unwrap();
-        service.preview_data_file(csv).unwrap();
-        service.import_data_file(&band.id, csv, true).unwrap();
-        let (handle, shell) = operator_window(service.clone(), dir, 1700., cx).await;
-
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            tab_to(window, &format!("projects-row-check-{}", project.id), cx);
-            window.press("space", cx);
-            assert!(shell.read(cx).table_selected.contains(&project.id));
-            tab_to(window, &format!("projects-row-open-{}", project.id), cx);
-            window.press("enter", cx);
-            assert_eq!(shell.read(cx).open_project.as_ref(), Some(&project.id));
-            tab_to(window, &format!("detail-row-check-{}", band.id), cx);
-            window.press("space", cx);
-            assert!(shell.read(cx).detail_selected.contains(&band.id));
-            tab_to(window, &format!("detail-row-open-{}", band.id), cx);
-            window.press("enter", cx);
-            assert_eq!(shell.read(cx).open_wristband.as_ref(), Some(&band.id));
-        })
-        .unwrap();
-
-        cx.update_window(handle, |_, window, cx| {
-            window.click(("wizard-step", 3usize), cx);
-            assert_eq!(window.find("wristband-merge-run").disabled(), Some(true));
-            window.click(("wizard-step", 2usize), cx);
-            window.click("canvas-add-element", cx);
-            window.click("canvas-add-print.qr-Code", cx);
-            assert!(
-                !shell.read(cx).canvas_elements.is_empty(),
-                "QR preset did not reach the canvas: {:?}",
-                shell.read(cx).canvas_error
-            );
-            let draft = shell.read(cx).canvas_elements.clone();
-            assert!(shell.read(cx).canvas_saved.is_empty());
-            window.click("nav-back", cx);
-            assert!(shell.read(cx).open_wristband.is_none());
-            window.click("nav-forward", cx);
-            assert_eq!(shell.read(cx).canvas_elements, draft);
-            window.click(("nav-crumb", 1usize), cx);
-            assert!(shell.read(cx).open_project.is_none());
-            let search = shell.read(cx).nav_search_input.clone();
-            window.focus(&search.focus_handle(cx), cx);
-            window.input("Friday", cx);
-            assert_eq!(search.read(cx).value().as_ref(), "Friday");
-            window.press("enter", cx);
-        })
-        .unwrap();
-        cx.wait_for(handle, Duration::from_secs(3), |_, cx| {
-            shell.read(cx).open_wristband.as_ref() == Some(&band.id)
-        })
-        .await;
-        cx.update_window(handle, |_, window, cx| {
-            assert_eq!(shell.read(cx).open_project.as_ref(), Some(&project.id));
-            assert_eq!(shell.read(cx).canvas_elements.len(), 1);
-            assert!(service.canvas_layout(&band.id).unwrap().elements.is_empty());
-            window.click(("wizard-step", 3usize), cx);
-            assert_eq!(shell.read(cx).wizard_step, WizardStep::Preview);
-            assert_eq!(service.canvas_layout(&band.id).unwrap().elements.len(), 1);
-            window.click(("wizard-step", 2usize), cx);
-            window.click("canvas-add-element", cx);
-            window.click("canvas-add-print.text-Code", cx);
-            assert_eq!(shell.read(cx).canvas_elements.len(), 2);
-            window.click("wizard-continue", cx);
-            assert_eq!(service.canvas_layout(&band.id).unwrap().elements.len(), 2);
-            assert_eq!(shell.read(cx).wizard_step, WizardStep::Preview);
-            window.click("wristband-merge-run", cx);
-            assert_eq!(window.find("wristband-merge-run").disabled(), Some(true));
-        })
-        .unwrap();
-        let output = dir.join("batch");
-        std::fs::create_dir(&output).unwrap();
-        cx.simulate_path_prompt_response(|opts| {
-            assert!(opts.directories);
-            Some(vec![output.clone()])
-        });
-        cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
-            shell.read(cx).printing.is_none()
-        })
-        .await;
-        shell.read_with(cx, |s, _| {
-            assert!(s.print_outcomes[&band.id].is_ok(), "{:?}", s.print_outcomes);
-            assert!(s.detail_data.as_ref().unwrap().locked);
-            assert_eq!(s.merge_plan.as_ref().unwrap().reprint_sheets, Some(3));
-        });
-        cx.update_window(handle, |_, window, cx| {
-            let input = shell.read(cx).reprint_sheet_input.clone();
-            input.update(cx, |i, cx| i.set_value("4", window, cx));
-            window.click("wristband-reprint-sheet", cx);
-            assert!(shell.read(cx).merge_error.is_some());
-            input.update(cx, |i, cx| i.set_value("3", window, cx));
-            window.click("wristband-reprint-sheet", cx);
-        })
-        .unwrap();
-        let replacement = dir.join("replacement");
-        std::fs::create_dir(&replacement).unwrap();
-        cx.simulate_path_prompt_response(|_| Some(vec![replacement.clone()]));
-        cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
-            shell.read(cx).printing.is_none()
-        })
-        .await;
-        let full = std::fs::read(output.join("Gate-Friday.pdf")).unwrap();
-        let single = std::fs::read(replacement.join("Gate-Friday sheet 3.pdf")).unwrap();
-        assert_eq!(std::fs::read_dir(&replacement).unwrap().count(), 1);
-        assert_eq!(
-            kemxtri_engine::inspect::inspect_pdf(&single)
-                .unwrap()
-                .page_count,
-            1
-        );
-        assert!(
-            HayroRasterizer.render_png(&full, 2, 1000).unwrap()
-                == HayroRasterizer.render_png(&single, 0, 1000).unwrap()
-        );
-        assert!(shell.read_with(cx, |s, _| {
-            s.print_outcomes[&band.id]
-                .as_ref()
-                .unwrap()
-                .contains("sheet 3.pdf")
-        }));
-        shell.update(cx, |s, cx| s.go_back_nav(cx));
-        let project_button: SharedString = format!("projects-row-open-{}", project.id).into();
-        cx.wait_for(handle, Duration::from_secs(1), |w, _| {
-            w.find(project_button.clone()).focused() == Some(true)
-        })
-        .await;
-        cx.update_window(handle, |_, w, cx| {
-            let row = w.find_by_label("History");
-            w.within(row.path()[row.path().len() - 2].clone())
-                .click("sidebar-item", cx);
-        })
-        .unwrap();
-        let runs = service.export_history().unwrap();
-        assert!(runs.len() >= 2);
-        let history_id = SharedString::from(format!("history-run-{}", runs[0].id));
-        cx.wait_for(handle, Duration::from_secs(5), |w, _| {
-            w.try_find(history_id.clone()).is_some()
-        })
-        .await;
-        cx.update_window(handle, |_, w, _| {
-            assert!(
-                w.find(history_id)
-                    .label()
-                    .unwrap()
-                    .contains("Gate · Friday")
-            );
-        })
-        .unwrap();
-    }
-
-    #[gpui_kit::test]
-    async fn operator_reviews_a_project_before_replacing_it(cx: &mut TestAppContext) {
-        use gpui_kit::test::TestAppContextExt as _;
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
-        let service = Service::new(test_state(dir));
-        let project = service
-            .create_project("Gate".into(), String::new(), String::new())
-            .unwrap();
-        let saved_band = test_band(&service, &project.id, "Original", 3);
-        service
-            .create_data(
-                &saved_band.id,
-                vec![ColumnInput {
-                    name: "Code".into(),
-                    kind: ColumnKindDto::Uid {
-                        prefix: String::new(),
-                        length: 8,
-                    },
-                }],
-                None,
-            )
-            .unwrap();
-        let (handle, shell) = operator_window(service.clone(), dir, 1600., cx).await;
-        shell.update(cx, |s, cx| {
-            s.open_project(project.id.clone(), cx);
-        });
-        cx.update_window(handle, |_, w, cx| {
-            w.render_frame(cx);
-            w.click("project-export", cx);
-        })
-        .unwrap();
-        let file = dir.join("Gate.kemxtri");
-        cx.simulate_new_path_selection(|_| Some(file.clone()));
-        cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
-            !shell.read(cx).project_transfer.pending()
-        })
-        .await;
-        assert!(file.is_file());
-        let extra = test_band(&service, &project.id, "Later addition", 1);
-        cx.update_window(handle, |_, window, cx| {
-            shell.update(cx, |s, cx| {
-                s.refresh_overview();
-                s.open_wristband(saved_band.id.clone(), cx);
-                s.add_canvas_element("Code".into(), PresetDto::QrPanel, window, cx);
-                let draft = s.canvas_elements.clone();
-                assert_eq!(draft.len(), 1);
-                s.open_wristband(extra.id.clone(), cx);
-                assert!(s.canvas_elements.is_empty());
-                s.open_wristband(saved_band.id.clone(), cx);
-                assert_eq!(s.canvas_elements, draft);
-                s.open_section(SidebarSection::Projects, cx);
-                assert!(s.canvas_drafts.contains_key(&saved_band.id));
-            });
-        })
-        .unwrap();
-        for confirm in [false, true] {
-            cx.update_window(handle, |_, w, cx| {
-                w.render_frame(cx);
-                w.click("project-import", cx);
-            })
-            .unwrap();
-            cx.simulate_path_prompt_response(|opts| {
-                assert!(opts.files && !opts.directories);
-                Some(vec![file.clone()])
-            });
-            cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
-                matches!(shell.read(cx).project_transfer, ProjectTransfer::Review(..))
-            })
-            .await;
-            shell.read_with(cx, |s, _| {
-                let ProjectTransfer::Review(_, info) = &s.project_transfer else {
-                    unreachable!()
-                };
-                assert!(info.exists && info.wristbands == 1);
-                assert_eq!(info.existing_name.as_deref(), Some("Gate"));
-            });
-            assert_eq!(service.list_wristbands(&project.id).unwrap().len(), 2);
-            cx.update_window(handle, |_, w, cx| {
-                w.click(
-                    if confirm {
-                        "confirm-project-import"
-                    } else {
-                        "cancel-project-import"
-                    },
-                    cx,
-                )
-            })
-            .unwrap();
-            cx.wait_for(handle, Duration::from_secs(5), |_, cx| {
-                !shell.read(cx).project_transfer.pending()
-            })
-            .await;
-        }
-        assert_eq!(service.list_wristbands(&project.id).unwrap().len(), 1);
-        assert!(shell.read_with(cx, |s, _| !s.canvas_drafts.contains_key(&saved_band.id)));
-        shell.read_with(cx, |s, _| {
-            assert!(matches!(
-                s.project_transfer,
-                ProjectTransfer::Finished(Ok(_))
-            ));
-            assert_eq!(s.open_project.as_ref(), Some(&project.id));
-        });
-    }
-
-    #[gpui_kit::test]
-    async fn generator_validates_each_visible_field_before_writing(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let service = Service::new(test_state(dir.path()));
-        let project = service
-            .create_project("Tickets".into(), String::new(), String::new())
-            .unwrap();
-        let band = test_band(&service, &project.id, "Gate", 3);
-        let (handle, shell) = operator_window(service.clone(), dir.path(), 1400., cx).await;
-        shell.update(cx, |s, cx| s.open_wristband(band.id.clone(), cx));
-        cx.update_window(handle, |_, w, cx| {
-            w.render_frame(cx);
-            w.click(("wizard-step", 3usize), cx);
-            for step in 0..3usize {
-                assert!(w.try_find(("step-complete", step)).is_none());
-            }
-            assert_eq!(w.find("wristband-merge-run").disabled(), Some(true));
-            w.click(("wizard-step", 1usize), cx);
-            w.click("wristband-data-create-empty", cx);
-            let s = shell.read(cx);
-            let [name, length, digits, start] = [
-                &s.data_column_name_input,
-                &s.data_length_input,
-                &s.data_digits_input,
-                &s.data_start_input,
-            ]
-            .map(Clone::clone);
-            assert_eq!(
-                [&length, &digits, &start].map(|i| i.read(cx).value().to_string()),
-                ["8", "6", "1"]
-            );
-            name.update(cx, |i, cx| i.set_value("Code", w, cx));
-            for (field, key, value, kind) in [
-                (&length, "error.data.hexLength", "", DataCreateKind::Uid),
-                (&length, "error.data.hexLength", "11", DataCreateKind::Uid),
-                (
-                    &digits,
-                    "error.data.digits",
-                    "0",
-                    DataCreateKind::Sequential,
-                ),
-                (
-                    &start,
-                    "error.data.firstNumber",
-                    "12x",
-                    DataCreateKind::Sequential,
-                ),
-                (
-                    &start,
-                    "error.data.firstNumber",
-                    "1000000",
-                    DataCreateKind::Sequential,
-                ),
-            ] {
-                shell.update(cx, |s, cx| s.set_data_create_kind(kind, cx));
-                digits.update(cx, |i, cx| i.set_value("6", w, cx));
-                field.update(cx, |i, cx| i.set_value(value, w, cx));
-                w.render_frame(cx);
-                w.click("wristband-data-create-confirm", cx);
-                assert_eq!(shell.read(cx).generator_error, Some(key));
-                assert_eq!(
-                    w.find("generator-field-error").label(),
-                    Some(control_label(key).as_ref())
-                );
-                assert_eq!(field.read(cx).value().as_ref(), value);
-                assert!(field.focus_handle(cx).is_focused(w));
-                assert!(service.data(&band.id).unwrap().source.is_none());
-            }
-            start.update(cx, |i, cx| i.set_value("0", w, cx));
-            w.click("wristband-data-create-confirm", cx);
-            assert_eq!(
-                service.data_rows(&band.id, 0, 1).unwrap().rows[0].cells[0],
-                "000000"
-            );
-            w.click(("wizard-step", 3usize), cx);
-            assert!(w.try_find(("step-complete", 0usize)).is_none());
-            assert!(w.find(("step-complete", 1usize)).visible());
-            assert!(w.try_find(("step-complete", 2usize)).is_none());
-        })
-        .unwrap();
-    }
-
-    #[gpui_kit::test]
-    async fn delete_dialog_cancels_and_retries_only_failed_objects(cx: &mut TestAppContext) {
-        use gpui_kit::component::WindowExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_state(dir.path());
-        let service = Service::new(state.clone());
-        let one = service
-            .create_project("Friday".into(), String::new(), String::new())
-            .unwrap();
-        let two = service
-            .create_project("Saturday".into(), String::new(), String::new())
-            .unwrap();
-        let band = test_band(&service, &one.id, "VIP", 2);
-        let (handle, shell) = operator_window(service.clone(), dir.path(), 1250., cx).await;
-        cx.update_window(handle, |_, w, cx| {
-            w.render_frame(cx);
-            w.click(SharedString::from(format!("projects-row-open-{}",one.id)), cx);
-            w.click(SharedString::from(format!("detail-row-check-{}",band.id)), cx);
-            w.click(SharedString::from(format!("detail-row-delete-{}",band.id)), cx);
-            assert!(w.has_active_dialog(cx));
-            assert!(w.find("ok").label().unwrap().contains("Delete wristband"));
-            w.click("cancel", cx);
-            assert_eq!(service.list_wristbands(&one.id).unwrap().len(), 1);
-            w.click("detail-delete", cx);
-            w.click("ok", cx);
-            assert!(service.list_wristbands(&one.id).unwrap().is_empty());
-            w.click("nav-back", cx);
-            w.click(SharedString::from(format!("projects-row-check-{}",one.id)), cx);
-            w.click(SharedString::from(format!("projects-row-check-{}",two.id)), cx);
-            w.click("projects-delete", cx);
-            assert!(w.find("ok").label().unwrap().contains("Delete projects"));
-            w.press("escape", cx);
-            assert_eq!(service.list_projects().unwrap().len(), 2);
-            state.db.lock().unwrap().execute_batch("CREATE TRIGGER fail_one BEFORE DELETE ON projects_projects WHEN OLD.name = 'Saturday' BEGIN SELECT RAISE(ABORT, 'busy'); END;").unwrap();
-            w.click("projects-delete", cx);
-            w.click("ok", cx);
-            assert_eq!(service.list_projects().unwrap().len(), 1);
-            let s = shell.read(cx);
-            assert_eq!(s.table_selected, HashSet::from([two.id.clone()]));
-            assert!(s.delete_failure.as_ref().unwrap().message.contains("Saturday"));
-            assert!(w.find("delete-error").visible());
-            state.db.lock().unwrap().execute_batch("DROP TRIGGER fail_one").unwrap();
-            w.click("projects-delete", cx);
-            w.click("ok", cx);
-            assert!(service.list_projects().unwrap().is_empty());
-            assert!(w.try_find("delete-error").is_none());
-        }).unwrap();
-    }
-
-    #[gpui_kit::test]
-    async fn studio_navigation_registry_and_theme_are_keyboard_operable(cx: &mut TestAppContext) {
-        use gpui_kit::component::theme::{ThemeMode, oklch};
-        let dir = tempfile::tempdir().unwrap();
-        let service = Service::new(test_state(dir.path()));
-        let project = service
-            .create_project("Festival".into(), String::new(), String::new())
-            .unwrap();
-        let band = test_band(&service, &project.id, "Guest", 2);
-        service
-            .create_data(
-                &band.id,
-                vec![ColumnInput {
-                    name: "Code".into(),
-                    kind: ColumnKindDto::Uid {
-                        prefix: "VIP".into(),
-                        length: 8,
-                    },
-                }],
-                None,
-            )
-            .unwrap();
-        let code = service.data_rows(&band.id, 0, 1).unwrap().rows[0].cells[0].clone();
-        let (handle, shell) = operator_window(service, dir.path(), 1000., cx).await;
-        cx.update_window(handle, |_, w, cx| {
-            w.render_frame(cx);
-            let tree = w
-                .find_all_by_role(gpui_kit::Role::Tree)
-                .into_iter()
-                .find(|t| t.visible())
-                .unwrap();
-            for _ in 0..100 {
-                if w.find(tree.path().last().unwrap().clone()).focused() == Some(true) {
-                    break;
-                }
-                w.press("tab", cx);
-            }
-            let tree_id = tree.path().last().unwrap().clone();
-            assert_eq!(
-                w.find(tree_id).focused(),
-                Some(true),
-                "sidebar tree did not receive Tab focus"
-            );
-            w.press("home", cx);
-            w.press("down", cx);
-            w.press("enter", cx);
-            assert_eq!(shell.read(cx).section, SidebarSection::CodeRegistry);
-            assert_eq!(w.find_by_label("Code Registry").selected(), Some(true));
-            w.click("registry-query", cx);
-            w.input(&code, cx);
-            w.press("enter", cx);
-        })
-        .unwrap();
-        let id = SharedString::from(format!("issued-code-{code}"));
-        cx.wait_for(handle, Duration::from_secs(5), |w, _| {
-            w.try_find(id.clone()).is_some()
-        })
-        .await;
-        cx.update_window(handle, |_, w, cx| {
-            let label = w.find(id).label().unwrap().to_owned();
-            assert!(
-                label.contains("Active") && label.contains("Festival") && label.contains("Guest")
-            );
-            tab_to(w, "appearance-menu", cx);
-            w.press("enter", cx);
-            assert!(w.try_find_by_label("Dark").is_some());
-            w.press("escape", cx);
-        })
-        .unwrap();
-        cx.wait_for(handle, Duration::from_secs(2), |w, _| {
-            w.try_find_by_label("Dark").is_none()
-        })
-        .await;
-        for choice in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
-            cx.update_window(handle, |_, w, cx| w.click("appearance-menu", cx))
-                .unwrap();
-            cx.wait_for(handle, Duration::from_secs(2), |w, _| {
-                w.try_find_by_label(theme_label(choice).as_ref()).is_some()
-            })
-            .await;
-            cx.update_window(handle, |_, w, cx| {
-                let option = w.find_by_label(theme_label(choice).as_ref());
-                w.within("popup-menu")
-                    .click(option.path().last().unwrap().clone(), cx);
-                let dark = choice.is_dark(w.appearance());
-                assert_eq!(shell.read(cx).theme, choice);
-                assert_eq!(
-                    Settings::load(&dir.path().join("settings.json")).theme,
-                    choice
-                );
-                let t = cx.theme();
-                assert_eq!(t.mode == ThemeMode::Dark, dark);
-                assert_eq!(
-                    t.background,
-                    if dark {
-                        oklch(0.141, 0.005, 285.823)
-                    } else {
-                        oklch(1., 0., 0.)
-                    }
-                );
-                assert_eq!(
-                    t.sidebar,
-                    if dark {
-                        oklch(0.21, 0.006, 285.885)
-                    } else {
-                        oklch(0.985, 0., 0.)
-                    }
-                );
-                assert_eq!(t.popover, if dark { t.sidebar } else { t.background });
-                assert_eq!(t.input.a, if dark { 0.15 } else { 1. });
-                assert_eq!(t.radius_lg, px(10.));
-            })
-            .unwrap();
-            cx.wait_for(handle, Duration::from_secs(2), |w, _| {
-                w.try_find_by_label("Dark").is_none()
-            })
-            .await;
-        }
-        cx.update_window(handle, |_, w, cx| {
-            let row = w.find_by_label("Projects");
-            w.within(row.path()[row.path().len() - 2].clone())
-                .click("sidebar-item", cx);
-            tab_to(w, "projects-add", cx);
-            w.press("enter", cx);
-            assert!(shell.read(cx).show_new_project_form);
-            shell.update(cx, |s, cx| s.cancel_new_project(cx));
-            w.render_frame(cx);
-            assert_eq!(w.find("projects-add").focused(), Some(true));
-        })
-        .unwrap();
-    }
-
-    #[gpui_kit::test]
-    async fn three_part_shell_opens_and_toggles(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("kemxtri-ui-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let service = Service::new(test_state(&dir));
-        let (handle, shell) = operator_window(service, &dir, 800., cx).await;
-
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .unwrap();
-
-        shell.read_with(cx, |s, _| {
-            assert!(s.sidebar_open);
-            assert!(!s.panel_open);
-            assert_eq!(s.panel_width, PANEL_MAX_WIDTH);
-            assert_eq!(s.section, SidebarSection::Projects);
-            assert_eq!(s.status_context.as_ref(), "Projects");
-        });
-
-        cx.dispatch_keystroke(handle, gpui_kit::Keystroke::parse("ctrl-shift-e").unwrap());
-        shell.read_with(cx, |s, _| assert!(!s.sidebar_open));
-        cx.dispatch_keystroke(handle, gpui_kit::Keystroke::parse("ctrl-shift-r").unwrap());
-        // No Panel content yet, so the keybind cannot open it.
-        shell.read_with(cx, |s, _| assert!(!s.panel_open));
-        cx.dispatch_keystroke(handle, gpui_kit::Keystroke::parse("ctrl-shift-e").unwrap());
-        cx.dispatch_keystroke(handle, gpui_kit::Keystroke::parse("ctrl-shift-r").unwrap());
-        shell.read_with(cx, |s, _| {
-            assert!(s.sidebar_open);
-            assert!(!s.panel_open);
-        });
-
-        cx.update_window(handle, |_, window, cx| {
-            shell.update(cx, |s, cx| {
-                s.open_new_project_form(window, cx);
-                s.project_name_input
-                    .update(cx, |input, cx| input.set_value("X".repeat(121), window, cx));
-                s.create_project_from_form(window, cx);
-                assert!(s.new_project_error.as_deref().unwrap().contains("120"));
-                assert!(
-                    s.project_name_input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                );
-                s.project_name_input
-                    .update(cx, |state, cx| state.set_value("Form Project", window, cx));
-                s.project_description_input
-                    .update(cx, |state, cx| state.set_value("Form Desc", window, cx));
-                s.project_organizer_input
-                    .update(cx, |state, cx| state.set_value("Form Org", window, cx));
-                s.create_project_from_form(window, cx);
-            });
-        })
-        .unwrap();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .unwrap();
-
-        shell.read_with(cx, |s, _| {
-            assert!(!s.panel_open);
-            assert!(!s.show_new_project_form);
-            assert_eq!(s.projects.len(), 1);
-            assert_eq!(s.projects[0].name, "Form Project");
-            assert_eq!(s.projects[0].description, "Form Desc");
-            assert_eq!(s.projects[0].organizer, "Form Org");
-            assert_eq!(s.table_selected.len(), 1);
-        });
-
-        let created_id = shell.read_with(cx, |s, _| s.projects[0].id.clone());
-        shell.update(cx, |s, cx| s.open_project(created_id.clone(), cx));
-        shell.read_with(cx, |s, _| assert!(s.open_project.is_some()));
-
-        cx.update_window(handle, |_, window, cx| {
-            shell.update(cx, |s, cx| {
-                s.open_wristband_form(window, cx);
-                assert!(s.show_wristband_form);
-                s.wristband_name_input
-                    .update(cx, |state, cx| state.set_value("New Band", window, cx));
-                s.wristband_category_input
-                    .update(cx, |state, cx| state.set_value("Wristband", window, cx));
-                s.wristband_material_input
-                    .update(cx, |state, cx| state.set_value("Art Paper", window, cx));
-                s.wristband_quantity_input
-                    .update(cx, |state, cx| state.set_value("25", window, cx));
-                s.create_wristband_from_form(window, cx);
-            });
-        })
-        .unwrap();
-        shell.read_with(cx, |s, _| {
-            assert!(!s.show_wristband_form);
-            assert!(!s.panel_open);
-            assert_eq!(
-                s.wristbands
-                    .iter()
-                    .filter(|w| w.project_id == created_id)
-                    .count(),
-                1
-            );
-        });
-        let created_wristband_id = shell.read_with(cx, |s, _| s.wristbands[0].id.clone());
-        shell.update(cx, |s, cx| s.open_wristband(created_wristband_id, cx));
-        shell.read_with(cx, |s, _| assert!(s.open_wristband.is_some()));
-        cx.update_window(handle, |_, window, cx| {
-            shell.update(cx, |s, cx| {
-                s.data_column_name_input
-                    .update(cx, |state, cx| state.set_value("Code", window, cx));
-                s.create_data_from_form(window, cx);
-            });
-        })
-        .unwrap();
-        shell.read_with(cx, |s, _| {
-            assert_eq!(s.detail_data.as_ref().map(|d| d.row_count), Some(25));
-        });
-
-        // Back/Forward walk the page history: wristband -> project
-        // -> wristband -> project -> list.
-        shell.update(cx, |s, cx| s.go_back_nav(cx));
-        shell.read_with(cx, |s, _| {
-            assert!(s.open_wristband.is_none());
-            assert!(s.open_project.is_some());
-        });
-
-        shell.update(cx, |s, cx| s.go_forward_nav(cx));
-        shell.read_with(cx, |s, _| assert!(s.open_wristband.is_some()));
-
-        shell.update(cx, |s, cx| s.go_back_nav(cx));
-        shell.update(cx, |s, cx| s.go_back_nav(cx));
-        shell.read_with(cx, |s, _| assert!(s.open_project.is_none()));
-
-        // Projects is the first stop after startup.
-        shell.update(cx, |s, cx| s.go_back_nav(cx));
-        shell.read_with(cx, |s, _| {
-            assert!(s.open_project.is_none());
-            assert!(s.nav_back.is_empty());
-        });
-
-        shell.update(cx, |s, cx| {
-            s.begin_panel_resize(1000., cx);
-            s.resize_panel_to(900., cx);
-        });
-        shell.read_with(cx, |s, _| assert_eq!(s.panel_width, 512.));
-
-        shell.update(cx, |s, cx| s.resize_panel_to(1100., cx));
-        shell.read_with(cx, |s, _| assert_eq!(s.panel_width, 412.));
-
-        shell.update(cx, |s, cx| s.end_panel_resize(cx));
-        shell.read_with(cx, |s, _| assert_eq!(s.panel_width, 384.));
-
-        shell.update(cx, |s, cx| {
-            s.begin_panel_resize(1100., cx);
-            s.resize_panel_to(1400., cx);
-            s.end_panel_resize(cx);
-        });
-        shell.read_with(cx, |s, _| {
-            assert_eq!(s.panel_width, 256.);
-            assert!(!s.panel_resizing);
-        });
-
-        // Peek needs a dwell: close the (default-open) Sidebar first,
-        // then the first hover only arms the timer.
-        shell.update(cx, |s, cx| s.toggle_sidebar(cx));
-        shell.update(cx, |s, cx| s.track_edge_hover(5., 400., 1440., 900., cx));
-        shell.read_with(cx, |s, _| {
-            assert!(!s.sidebar_open);
-            assert!(!s.peek_sidebar);
-            assert!(s.peek_since.is_some());
-        });
-        shell.update(cx, |s, _cx| {
-            if let Some((_, since)) = &mut s.peek_since {
-                *since = Instant::now() - Duration::from_secs(2);
-            }
-        });
-        shell.update(cx, |s, cx| s.track_edge_hover(5., 400., 1440., 900., cx));
-        shell.read_with(cx, |s, _| {
-            assert!(!s.sidebar_open);
-            assert!(s.peek_sidebar);
-        });
-
-        shell.update(cx, |s, cx| s.track_edge_hover(300., 400., 1440., 900., cx));
-        shell.read_with(cx, |s, _| assert!(!s.peek_sidebar));
-
-        shell.update(cx, |s, cx| s.track_edge_hover(1435., 400., 1440., 900., cx));
-        shell.read_with(cx, |s, _| {
-            assert!(!s.panel_open);
-            // No Panel content, so the right edge neither arms nor peeks.
-            assert!(!s.peek_panel);
-            assert!(s.peek_since.is_none());
-        });
-
-        shell.update(cx, |s, cx| s.track_edge_hover(1000., 400., 1440., 900., cx));
-        shell.read_with(cx, |s, _| assert!(!s.peek_panel));
-
-        shell.update(cx, |s, cx| s.toggle_sidebar(cx));
-
-        shell.update(cx, |s, cx| {
-            s.open_section(SidebarSection::History, cx);
-        });
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .unwrap();
-
-        shell.read_with(cx, |s, _| {
-            assert_eq!(s.status_context.as_ref(), "History");
-        });
-
-        shell.update(cx, |s, cx| {
-            s.open_section(SidebarSection::CodeRegistry, cx);
-        });
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .unwrap();
-
-        shell.read_with(cx, |s, _| {
-            assert_eq!(s.section, SidebarSection::CodeRegistry);
-            assert_eq!(s.status_context.as_ref(), "Code Registry");
-        });
-
-        shell.update(cx, |s, _cx| {
-            s.table_columns_open = true;
-        });
-        shell.update(cx, |s, cx| s.dismiss_menus(cx));
-        shell.read_with(cx, |s, _| {
-            assert!(!s.table_columns_open);
-        });
-
-        shell.update(cx, |s, cx| {
-            s.toggle_sidebar(cx);
-            s.toggle_panel(cx);
-            s.open_section(SidebarSection::History, cx);
-        });
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .unwrap();
-
-        shell.read_with(cx, |s, _| {
-            assert!(!s.sidebar_open);
-            assert!(!s.panel_open);
-            assert_eq!(s.section, SidebarSection::History);
-        });
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dashboard_overview_aggregates_materials_and_sheets() {
-        let dir =
-            std::env::temp_dir().join(format!("kemxtri-dashboard-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
-        let state = test_state(&dir);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
-        let day = 86_400_000i64;
-        let conn = state.lock_db().unwrap();
-        conn.execute_batch(&format!(
-            r#"
-            INSERT INTO projects_projects (id, name, description, created_at_ms, updated_at_ms) VALUES
-                ('11111111-1111-4111-8111-111111111111', 'Event Alpha', '', {now}, {now}),
-                ('22222222-2222-4222-8222-222222222222', 'Event Beta', '', {now}, {now}),
-                ('33333333-3333-4333-8333-333333333333', 'Event Gamma', '', {now}, {now});
-            INSERT INTO projects_wristbands
-                (id, project_id, name, name_key, category, quantity, security_cut, status,
-                 created_at_ms, updated_at_ms, description, material)
-            VALUES
-                ('44444444-4444-4444-8444-444444444441', '11111111-1111-4111-8111-111111111111', 'Art Paper 500', 'art paper 500', 'Wristband', 500, 'left', 'in_progress', {d1}, {d1}, '', 'Art Paper'),
-                ('44444444-4444-4444-8444-444444444442', '11111111-1111-4111-8111-111111111111', 'LMO Paper 300', 'lmo paper 300', 'Wristband', 300, 'left', 'ready_to_export', {d5}, {d5}, '', 'LMO Paper'),
-                ('44444444-4444-4444-8444-444444444443', '22222222-2222-4222-8222-222222222222', 'Tyvek Paper 800', 'tyvek paper 800', 'Wristband', 800, 'left', 'exported', {d20}, {d20}, '', 'Tyvek Paper'),
-                ('44444444-4444-4444-8444-444444444444', '22222222-2222-4222-8222-222222222222', 'Art Paper 200', 'art paper 200', 'Wristband', 200, 'left', 'exported', {d45}, {d45}, '', 'Art Paper'),
-                ('44444444-4444-4444-8444-444444444445', '33333333-3333-4333-8333-333333333333', 'LMO Paper 150', 'lmo paper 150', 'Wristband', 150, 'left', 'exported', {d80}, {d80}, '', 'LMO Paper'),
-                ('44444444-4444-4444-8444-444444444446', '33333333-3333-4333-8333-333333333333', 'Tyvek Paper 50', 'tyvek paper 50', 'Wristband', 50, 'left', 'in_progress', {d3}, {d3}, '', 'Tyvek Paper'),
-                ('44444444-4444-4444-8444-444444444447', '33333333-3333-4333-8333-333333333333', 'Old Art Paper 900', 'old art paper 900', 'Wristband', 900, 'left', 'exported', {d120}, {d120}, '', 'Art Paper');
-            INSERT INTO export_runs
-                (id, wristband_id, project_id, scope, first_row, last_row, first_sheet, last_sheet,
-                 generated_at_ms)
-            VALUES
-                ('55555555-5555-4555-8555-555555555551', '44444444-4444-4444-8444-444444444441', '11111111-1111-4111-8111-111111111111', 'all', 1, 100, 1, 10, {d2}),
-                ('55555555-5555-4555-8555-555555555552', '44444444-4444-4444-8444-444444444443', '22222222-2222-4222-8222-222222222222', 'all', 1, 50, 1, 5, {d40});
-            "#,
-            d1 = now - day,
-            d2 = now - 2 * day,
-            d3 = now - 3 * day,
-            d5 = now - 5 * day,
-            d20 = now - 20 * day,
-            d40 = now - 40 * day,
-            d45 = now - 45 * day,
-            d80 = now - 80 * day,
-            d120 = now - 120 * day,
-        ))
-        .unwrap();
-        drop(conn);
-
-        let service = Service::new(state);
-        let overview = service.dashboard().unwrap();
-        assert_eq!(service.list_projects().unwrap().len(), 3);
-        assert_eq!(overview.total_projects, 3);
-        assert_eq!(overview.active_projects, 2);
-        assert_eq!(overview.wristbands_in_progress, 2);
-        assert_eq!(overview.total_sheets, 15);
-        assert_eq!(overview.sheets_exported_last_30_days, 10);
-        let totals: std::collections::BTreeMap<&str, u32> =
-            overview
-                .material_days
-                .iter()
-                .fold(Default::default(), |mut totals, row| {
-                    *totals.entry(row.material.as_str()).or_default() += row.wristbands;
-                    totals
-                });
-        assert_eq!(totals.get("Art Paper"), Some(&700));
-        assert_eq!(totals.get("LMO Paper"), Some(&450));
-        assert_eq!(totals.get("Tyvek Paper"), Some(&850));
-        assert!(
-            !overview
-                .material_days
-                .iter()
-                .any(|row| row.material.trim().is_empty())
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

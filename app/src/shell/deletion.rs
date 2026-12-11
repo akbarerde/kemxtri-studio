@@ -1,27 +1,18 @@
 use super::*;
 use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DeleteKind {
-    Projects,
-    Wristbands,
-}
-
 pub(super) struct DeleteFailure {
     pub(super) project: Option<String>,
     pub(super) message: String,
 }
 
 pub(super) fn row_delete(
-    kind: DeleteKind,
+    kind: TableKind,
     id: &str,
     name: &str,
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
-    let prefix = match kind {
-        DeleteKind::Projects => "projects",
-        DeleteKind::Wristbands => "detail",
-    };
+    let prefix = kind.prefix();
     let shell = shell.clone();
     let id = id.to_owned();
     let label = control_label_with("delete.rowAction", "name", name);
@@ -39,24 +30,24 @@ pub(super) fn row_delete(
 impl Shell {
     pub(super) fn request_delete(
         &mut self,
-        kind: DeleteKind,
+        kind: TableKind,
         row: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let selected = match kind {
-            DeleteKind::Projects => &self.table_selected,
-            DeleteKind::Wristbands => &self.detail_selected,
+            TableKind::Projects => &self.project_table.selected,
+            TableKind::Wristbands => &self.wristband_table.selected,
         };
         let includes = |id: &String| row.map_or_else(|| selected.contains(id), |one| one == id);
         let targets: Vec<(String, String)> = match kind {
-            DeleteKind::Projects => self
+            TableKind::Projects => self
                 .projects
                 .iter()
                 .filter(|p| includes(&p.id))
                 .map(|p| (p.id.clone(), p.name.clone()))
                 .collect(),
-            DeleteKind::Wristbands => self
+            TableKind::Wristbands => self
                 .detail_filtered()
                 .into_iter()
                 .filter(|w| includes(&w.id))
@@ -68,13 +59,13 @@ impl Shell {
         };
         let one = targets.len() == 1;
         let label = control_label(match (kind, one) {
-            (DeleteKind::Projects, true) => "projects.deleteOne",
-            (DeleteKind::Projects, false) => "projects.deleteMany",
-            (DeleteKind::Wristbands, true) => "wristband.deleteOne",
-            (DeleteKind::Wristbands, false) => "wristband.deleteMany",
+            (TableKind::Projects, true) => "projects.deleteOne",
+            (TableKind::Projects, false) => "projects.deleteMany",
+            (TableKind::Wristbands, true) => "wristband.deleteOne",
+            (TableKind::Wristbands, false) => "wristband.deleteMany",
         });
         let title = match kind {
-            DeleteKind::Projects => {
+            TableKind::Projects => {
                 let ids: HashSet<_> = targets.iter().map(|(id, _)| id).collect();
                 let bands = self
                     .wristbands
@@ -95,10 +86,10 @@ impl Shell {
                     ],
                 )
             }
-            DeleteKind::Wristbands if one => {
+            TableKind::Wristbands if one => {
                 control_label_with("delete.wristbandNamed", "name", first_name).to_string()
             }
-            DeleteKind::Wristbands => {
+            TableKind::Wristbands => {
                 control_label_n("wristband.deleteManyQuestion", targets.len() as u32).to_string()
             }
         };
@@ -125,7 +116,7 @@ impl Shell {
 
     pub(super) fn delete_targets(
         &mut self,
-        kind: DeleteKind,
+        kind: TableKind,
         targets: &[(String, String)],
         cx: &mut Context<Self>,
     ) {
@@ -133,8 +124,8 @@ impl Shell {
         let mut messages = Vec::new();
         for (id, name) in targets {
             let result = match kind {
-                DeleteKind::Projects => self.service.delete_project(id),
-                DeleteKind::Wristbands => self.service.delete_wristband(id),
+                TableKind::Projects => self.service.delete_project(id),
+                TableKind::Wristbands => self.service.delete_wristband(id),
             };
             if let Err(error) = result {
                 failed.insert(id.clone());
@@ -171,15 +162,16 @@ impl Shell {
             self.open_project = None;
         }
         let project = match kind {
-            DeleteKind::Projects => {
-                self.table_selected = failed;
+            TableKind::Projects => {
+                self.project_table.selected = failed;
                 None
             }
-            DeleteKind::Wristbands => {
-                self.detail_selected = failed;
-                self.detail_page = self
-                    .detail_page
-                    .min(self.detail_filtered().len().div_ceil(10).saturating_sub(1));
+            TableKind::Wristbands => {
+                self.wristband_table.selected = failed;
+                self.wristband_table.page = self
+                    .wristband_table
+                    .page
+                    .min(TableState::last_page(self.detail_filtered().len()));
                 self.open_project.clone()
             }
         };

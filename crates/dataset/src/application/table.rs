@@ -12,6 +12,23 @@ use crate::infrastructure::table_file::{ReadError, read_rows};
 /// Rows shown below the first one in the preview.
 const SAMPLES: usize = 3;
 
+impl TablePreviewDto {
+    /// Number of wristbands the import produces with the current header choice.
+    pub fn data_row_count(&self) -> u32 {
+        self.row_count.saturating_sub(u32::from(self.has_header))
+    }
+
+    /// Show the same column names the import will store for this header choice.
+    pub fn set_header_row(&mut self, has_header: bool) {
+        self.has_header = has_header;
+        self.columns = if has_header {
+            imported_names(&self.first_row)
+        } else {
+            self.plain_columns.clone()
+        };
+    }
+}
+
 /// The file at `path` as the import dialog shows it.
 pub fn read_table(path: &Path) -> Result<TablePreviewDto, DatasetsError> {
     let rows = load(path)?;
