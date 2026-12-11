@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct ProjectInput {
     pub name: String,
     pub description: String,
+    pub organizer: String,
 }
 
 /// A project with its wristband count.
@@ -19,6 +20,7 @@ pub struct ProjectDto {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub organizer: String,
     pub wristband_count: u32,
     pub created_at_ms: f64,
     pub updated_at_ms: f64,

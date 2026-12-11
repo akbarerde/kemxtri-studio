@@ -121,39 +121,61 @@ fn main() {
     }
 
     let service = service::Service::new(state);
-    gpui_kit::application()
-        .with_assets(AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
+    // GPUI's render/layout recursion on deeply nested pages needs more
+    // than the default main-thread stack in debug builds; run the app
+    // on a thread with a generous stack.
+    std::thread::Builder::new()
+        .name("kemxtri-main".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            gpui_kit::application()
+                .with_assets(AppAssets)
+                .run(move |cx| {
+                    gpui_kit::init(cx);
 
-            cx.text_system()
-                .add_fonts(vec![
-                    Cow::Borrowed(include_bytes!("../assets/fonts/Geist.ttf").as_slice()),
-                    Cow::Borrowed(include_bytes!("../assets/fonts/GeistMono.ttf").as_slice()),
-                    Cow::Borrowed(
-                        include_bytes!("../assets/fonts/BricolageGrotesque.ttf").as_slice(),
-                    ),
-                ])
-                .expect("Failed to load bundled fonts");
+                    cx.text_system()
+                        .add_fonts(vec![
+                            Cow::Borrowed(include_bytes!("../assets/fonts/Geist.ttf").as_slice()),
+                            Cow::Borrowed(
+                                include_bytes!("../assets/fonts/GeistMono.ttf").as_slice(),
+                            ),
+                            Cow::Borrowed(
+                                include_bytes!("../assets/fonts/BricolageGrotesque.ttf").as_slice(),
+                            ),
+                        ])
+                        .expect("Failed to load bundled fonts");
 
-            let fonts = theme::Fonts::pick(cx);
-            eprintln!(
-                "FONTS sans={} mono={} heading={}",
-                fonts.sans, fonts.mono, fonts.heading
-            );
-            theme::apply(cx, &fonts, settings.dark);
+                    let fonts = theme::Fonts::pick(cx);
+                    eprintln!("FONTS sans={} mono={}", fonts.sans, fonts.mono);
+                    theme::apply(cx, &fonts, settings.theme.is_dark(cx.window_appearance()));
 
-            let service = service.clone();
-            let window_bounds = WindowBounds::centered(None, size(px(1440.), px(900.)), cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(window_bounds),
-                    window_min_size: Some(size(px(1024.), px(680.))),
-                    ..gpui_kit::component::TitleBar::window_options()
-                },
-                cx,
-                move |window, cx| cx.new(|cx| shell::Shell::new(window, cx, service.clone())),
-            )
-            .detach_and_log_err(cx);
-        });
+                    let service = service.clone();
+                    let settings_path = settings_path.clone();
+                    let theme = settings.theme;
+                    let window_bounds = WindowBounds::centered(None, size(px(1440.), px(900.)), cx);
+                    gpui_kit::open_window(
+                        WindowOptions {
+                            focus: true,
+                            window_bounds: Some(window_bounds),
+                            window_min_size: Some(size(px(1024.), px(680.))),
+                            ..gpui_kit::component::TitleBar::window_options()
+                        },
+                        cx,
+                        move |window, cx| {
+                            // Shown by Windows in the taskbar hover thumbnail.
+                            window.set_window_title("KEMXTRI Studio");
+                            // Come to the front on first open even when launched
+                            // from a background terminal (Windows foreground lock).
+                            window.activate_window();
+                            cx.new(|cx| {
+                                shell::Shell::new(window, cx, service.clone(), settings_path, theme)
+                            })
+                        },
+                    )
+                    .detach_and_log_err(cx);
+                });
+        })
+        .expect("spawn main thread")
+        .join()
+        .unwrap_or_else(|err| std::panic::resume_unwind(err));
 }

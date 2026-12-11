@@ -5,7 +5,7 @@ mod project;
 mod wristband;
 
 pub(crate) use error::DomainError;
-pub(crate) use project::{Description, Project, ProjectId, ProjectName};
+pub(crate) use project::{Description, Organizer, Project, ProjectId, ProjectName};
 pub(crate) use wristband::{
     Category, Material, Quantity, SecurityCut, Wristband, WristbandDescription, WristbandId,
     WristbandName, WristbandSettings, WristbandStatus,

@@ -12,12 +12,15 @@ test-support = ["gpui-kit/test-support"]
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+kemxtri-engine.workspace = true
+tempfile.workspace = true
 
 [build-dependencies]
 embed-resource = "3"
 
 [dependencies]
 base64.workspace = true
+cpal = "0.15"
 gpui-kit.workspace = true
 # Same pinned GPUI snapshot gpui-kit re-exports; enables `dx serve --hot-patch` live preview.
 gpui = { version = "=0.3.16", package = "gpui-pre", features = ["hot-reload"] }

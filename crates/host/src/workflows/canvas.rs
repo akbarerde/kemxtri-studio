@@ -118,7 +118,7 @@ pub fn save(
     }
     let tx = conn.unchecked_transaction()?;
     let layout = Layouts::new(&conn, &SystemClock).save(id, elements)?;
-    super::codes::note_entered(&conn, id)?;
+    super::codes::note_new_rows(&conn, id, 1)?;
     status::sync(&conn, &state.assets_dir, id)?;
     tx.commit()?;
     Ok(layout)
@@ -132,6 +132,18 @@ pub fn presets(
     column: &str,
     with_qr: bool,
 ) -> Result<Vec<ElementDto>, CommandError> {
+    presets_for_draft(state, id, preset, column, with_qr, &[])
+}
+
+/// Checks a new QR binding together with the elements already on the operator's canvas.
+pub fn presets_for_draft(
+    state: &AppState,
+    id: &str,
+    preset: PresetDto,
+    column: &str,
+    with_qr: bool,
+    draft: &[ElementDto],
+) -> Result<Vec<ElementDto>, CommandError> {
     let conn = state.lock_db()?;
     let wristband = Projects::new(&conn, &SystemClock).get_wristband(id)?;
     let cut = match wristband.security_cut {
@@ -140,7 +152,11 @@ pub fn presets(
     };
     let layouts = Layouts::new(&conn, &SystemClock);
     if matches!(preset, PresetDto::QrPanel) {
-        return Ok(layouts.qr_panel_preset(cut, column));
+        let elements = layouts.qr_panel_preset(cut, column);
+        let mut combined = draft.to_vec();
+        combined.extend_from_slice(&elements);
+        super::codes::validate_binding(&conn, id, &combined)?;
+        return Ok(elements);
     }
     let datasets = Datasets::new(&conn, &SystemClock);
     let row = datasets.row_one(id)?;

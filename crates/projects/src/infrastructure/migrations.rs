@@ -37,4 +37,11 @@ pub(crate) const MIGRATIONS: &[(u32, &str)] = &[
     ALTER TABLE projects_wristbands DROP COLUMN qr_code;
     ALTER TABLE projects_wristbands DROP COLUMN sequential_number;",
     ),
+    (
+        3,
+        // Organizer used to be overloaded into description; move it into its
+        // own column so description can hold a real project description.
+        "ALTER TABLE projects_projects ADD COLUMN organizer TEXT NOT NULL DEFAULT '';
+    UPDATE projects_projects SET organizer = description, description = '';",
+    ),
 ];

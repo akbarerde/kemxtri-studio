@@ -48,6 +48,8 @@ pub struct GeneratePlanDto {
     pub row_count: u32,
     /// Sheets for all rows.
     pub sheets_all: u32,
+    /// Catalog key for the first missing production input.
+    pub missing_input: Option<&'static str>,
     pub latest: Option<RunDto>,
     /// Offered when the wristband is still locked from its latest run and
     /// rows were added after it.
@@ -119,7 +121,11 @@ fn cut_of(wristband: &WristbandDto) -> CutDto {
 }
 
 /// The plan for `id`, read under one lock.
-fn plan_on(conn: &rusqlite::Connection, id: &str) -> Result<GeneratePlanDto, CommandError> {
+fn plan_on(
+    conn: &rusqlite::Connection,
+    assets: &Path,
+    id: &str,
+) -> Result<GeneratePlanDto, CommandError> {
     super::codes::ensure_no_clash(conn, id)?;
     let projects = Projects::new(conn, &SystemClock);
     let wristband = projects.get_wristband(id)?;
@@ -127,6 +133,19 @@ fn plan_on(conn: &rusqlite::Connection, id: &str) -> Result<GeneratePlanDto, Com
     let datasets = Datasets::new(conn, &SystemClock);
     let data = datasets.data(id)?;
     let row_count = data.row_count;
+    let missing_input = if Artworks::new(conn, &SystemClock, assets).get(id)?.is_none() {
+        Some("print.needArtwork")
+    } else if data.source.is_none() || row_count == 0 {
+        Some("print.needData")
+    } else if Layouts::new(conn, &SystemClock)
+        .get(id)?
+        .elements
+        .is_empty()
+    {
+        Some("print.needLayout")
+    } else {
+        None
+    };
     let exports = Exports::new(conn, &SystemClock);
     let latest = exports.latest(id)?;
     // What was printed holds only while the wristband stays locked:
@@ -149,6 +168,7 @@ fn plan_on(conn: &rusqlite::Connection, id: &str) -> Result<GeneratePlanDto, Com
     Ok(GeneratePlanDto {
         row_count,
         sheets_all: sheet_count(row_count),
+        missing_input,
         latest,
         new_rows,
         reprint_sheets,
@@ -163,12 +183,13 @@ fn plan_on(conn: &rusqlite::Connection, id: &str) -> Result<GeneratePlanDto, Com
 
 pub fn plan(state: &AppState, id: &str) -> Result<GeneratePlanDto, CommandError> {
     let conn = state.lock_db()?;
-    plan_on(&conn, id)
+    plan_on(&conn, &state.assets_dir, id)
 }
 
 /// Everything a run needs, read under the database lock.
 struct Job {
     planned_lock: Option<DatasetLock>,
+    database_version: (u64, i64),
     wristband: WristbandDto,
     artwork: Option<ArtworkFile>,
     elements: Vec<ElementDto>,
@@ -181,6 +202,53 @@ struct Job {
     /// The data file and where it goes (none for a reprint).
     data: Option<(Vec<u8>, PathBuf)>,
     pdf_path: PathBuf,
+}
+
+// The operator connection counts its own writes. SQLite data_version detects writes on other connections.
+fn database_version(conn: &rusqlite::Connection) -> Result<(u64, i64), CommandError> {
+    Ok((
+        conn.total_changes(),
+        conn.pragma_query_value(None, "data_version", |row| row.get(0))?,
+    ))
+}
+
+impl Job {
+    fn validate_full(
+        &self,
+        conn: &rusqlite::Connection,
+        assets: &Path,
+    ) -> Result<(), CommandError> {
+        if self.database_version == database_version(conn)? {
+            return Ok(());
+        }
+        // An unrelated edit may commit during rendering. Compare the actual production inputs
+        // before recording the run and locking them in the same transaction.
+        let id = &self.wristband.id;
+        let datasets = Datasets::new(conn, &SystemClock);
+        let data = datasets.data(id)?;
+        let current = Projects::new(conn, &SystemClock).get_wristband(id)?;
+        let extension = datasets.data_extension(id)?;
+        if data.row_count as usize != self.rows.len()
+            || data.columns != self.columns
+            || self
+                .data
+                .as_ref()
+                .and_then(|(_, path)| path.extension())
+                .and_then(|s| s.to_str())
+                != Some(extension)
+            || current.security_cut != self.wristband.security_cut
+            || current.project_id != self.wristband.project_id
+            || Layouts::new(conn, &SystemClock).get(id)?.elements != self.elements
+            || Artworks::new(conn, &SystemClock, assets).bytes(id)? != self.artwork
+            || read_rows(&datasets, id, 1, data.row_count)? != self.rows
+        {
+            return Err(CommandError::conflict(
+                "wristband",
+                Message::new("print.inputsChanged"),
+            ));
+        }
+        super::codes::ensure_no_clash(conn, id)
+    }
 }
 
 /// One sheet: "PAGE. `no`", holding `rows[start..start + count]`.
@@ -267,20 +335,18 @@ pub fn generate(
         )));
     }
     let job = {
-        let conn = state.lock_db()?;
-        let plan = plan_on(&conn, id)?;
+        let guard = state.lock_db()?;
+        let conn = guard.unchecked_transaction()?;
+        let snapshot_version = database_version(&conn)?;
+        let plan = plan_on(&conn, &state.assets_dir, id)?;
         let projects = Projects::new(&conn, &SystemClock);
         let wristband = projects.get_wristband(id)?;
         let datasets = Datasets::new(&conn, &SystemClock);
         let data = datasets.data(id)?;
         let artwork = Artworks::new(&conn, &SystemClock, &state.assets_dir).bytes(id)?;
         let elements = Layouts::new(&conn, &SystemClock).get(id)?.elements;
-        if artwork.is_none() || data.source.is_none() || data.row_count == 0 || elements.is_empty()
-        {
-            return Err(CommandError::validation(
-                "wristband",
-                Message::new("error.generate.notReady"),
-            ));
+        if let Some(reason) = plan.missing_input {
+            return Err(CommandError::validation("wristband", Message::new(reason)));
         }
         let (first_row, last_row, pages, name) = match scope {
             ScopeDto::All => (
@@ -312,6 +378,9 @@ pub fn generate(
                 (first_row, last_row, pages, name)
             }
         };
+        if scope != ScopeDto::Reprint {
+            super::codes::validate_issuance(&conn, id, first_row)?;
+        }
         let rows = read_rows(&datasets, id, first_row, last_row)?;
         // A reprint's codes went out with the run that printed them.
         let data_file = if scope == ScopeDto::Reprint {
@@ -322,6 +391,7 @@ pub fn generate(
             Some(datasets.xlsx(id, first_row, last_row)?)
         };
         Job {
+            database_version: snapshot_version,
             planned_lock: if scope == ScopeDto::All {
                 None
             } else {
@@ -416,9 +486,15 @@ pub fn generate(
         }
     };
     let recorded = (|| -> Result<Publication, CommandError> {
-        let tx = conn.unchecked_transaction()?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         if let Some(lock) = job.planned_lock {
             lock.validate(&tx, id)?;
+        } else {
+            job.validate_full(&tx, &state.assets_dir)?;
+        }
+        if scope != ScopeDto::Reprint {
+            super::codes::ensure_unique_owner(&tx, id)?;
         }
         let run = Exports::new(&tx, &SystemClock).record(RunInput {
             wristband_id: id.to_owned(),
@@ -871,6 +947,7 @@ mod publication_tests {
                 .create_project(ProjectInput {
                     name: "Fixture".into(),
                     description: String::new(),
+                    organizer: String::new(),
                 })
                 .unwrap();
             let band = projects

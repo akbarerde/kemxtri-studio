@@ -4766,11 +4766,13 @@ name = "kemxtri-studio"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cpal",
  "embed-resource",
  "gpui-kit",
  "gpui-pre",
  "kemxtri-artwork",
  "kemxtri-dataset",
+ "kemxtri-engine",
  "kemxtri-export",
  "kemxtri-host",
  "kemxtri-kernel",
@@ -4778,6 +4780,7 @@ dependencies = [
  "kemxtri-projects",
  "rfd",
  "serde_json",
+ "tempfile",
  "time",
 ]
 

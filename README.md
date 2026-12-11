@@ -28,7 +28,9 @@ The shell is native GPUI (GPUI Kit 0.13) — no WebView, no IPC. Domain crates s
 
 ## Data
 
-Everything lives in `%APPDATA%\KEMXTRI Studio`: `kemxtri.db` (SQLite), `settings.json`, imported `assets/`, daily `backups/` (newest 14 kept), and `logs/`. A single project moves between PCs as a `.kemxtri` file (Export… / Import…): codes merge into the local registry, never replaced, so reprints after an import match the original print.
+Everything lives in `%APPDATA%\KEMXTRI Studio`: `kemxtri.db` (SQLite), `settings.json`, imported `assets/`, daily `backups/` (newest 14 kept), and `logs/`. To move a project to another PC, choose **Export project** in the project, then **Import project** in the destination’s Projects list. Inspect the project name and wristband count before confirming. Studio keeps codes already registered on the destination PC.
+
+To replace a damaged sheet, open its wristband and go to **Preview**. Enter the original sheet number and choose **Reprint this sheet**. Studio writes a single-page PDF with the original codes and positions.
 
 Set `KEMXTRI_DATA_DIR` to use a different data folder. Keep it local to the operator account.
 

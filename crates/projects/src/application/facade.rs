@@ -13,8 +13,8 @@ use super::dto::{
 use super::error::ProjectsError;
 use super::ports::{ProjectRepository, ProjectRow, RepoError, WristbandRow};
 use crate::domain::{
-    Category, Description, Material, Project, ProjectId, ProjectName, Quantity, SecurityCut,
-    Wristband, WristbandDescription, WristbandId, WristbandName, WristbandSettings,
+    Category, Description, Material, Organizer, Project, ProjectId, ProjectName, Quantity,
+    SecurityCut, Wristband, WristbandDescription, WristbandId, WristbandName, WristbandSettings,
     WristbandStatus,
 };
 use crate::infrastructure::sqlite::SqliteProjectRepository;
@@ -38,6 +38,7 @@ impl<'a> Projects<'a> {
         let project = Project::new(
             ProjectName::parse(&input.name)?,
             Description::parse(&input.description)?,
+            Organizer::parse(&input.organizer)?,
             self.clock.now_unix_ms(),
         );
         self.repo.insert_project(&project)?;
@@ -52,12 +53,13 @@ impl<'a> Projects<'a> {
         let id = project_id(id)?;
         let name = ProjectName::parse(&input.name)?;
         let description = Description::parse(&input.description)?;
+        let organizer = Organizer::parse(&input.organizer)?;
         self.repo.atomically(|| {
             let mut project = self
                 .repo
                 .find_project(id)?
                 .ok_or_else(|| missing_project(id))?;
-            project.edit(name, description, self.clock.now_unix_ms());
+            project.edit(name, description, organizer, self.clock.now_unix_ms());
             self.repo.update_project(&project)?;
             Ok::<_, ProjectsError>(())
         })?;
@@ -324,6 +326,7 @@ fn to_project_dto(row: ProjectRow) -> ProjectDto {
         id: project.id.to_string(),
         name: project.name.as_str().to_owned(),
         description: project.description.as_str().to_owned(),
+        organizer: project.organizer.as_str().to_owned(),
         wristband_count,
         created_at_ms: js_timestamp_ms(project.created_at_ms),
         updated_at_ms: js_timestamp_ms(project.updated_at_ms),

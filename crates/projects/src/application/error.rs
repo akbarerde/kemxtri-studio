@@ -84,6 +84,7 @@ fn label(field: &str) -> Message {
     Message::new(match field {
         "name" => "error.label.name",
         "description" => "error.label.description",
+        "organizer" => "error.label.organizer",
         "category" => "error.label.category",
         "material" => "error.label.material",
         "quantity" => "error.label.quantity",

@@ -6,9 +6,10 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use kemxtri_dataset::{ColumnKindDto, DataSourceDto, Datasets};
+use kemxtri_dataset::{ColumnDto, ColumnKindDto, DataSourceDto, Datasets};
 use kemxtri_kernel::clock::{Clock, SystemClock};
-use kemxtri_merge::{ElementKindDto, Layouts};
+use kemxtri_kernel::message::Message;
+use kemxtri_merge::{ElementDto, ElementKindDto, Layouts};
 use kemxtri_projects::Projects;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -20,77 +21,177 @@ fn storage(error: rusqlite::Error) -> CommandError {
     CommandError::from(error)
 }
 
-/// The columns of the wristband's data that a QR code reads.
-fn qr_columns(conn: &Connection, wristband_id: &str) -> Result<BTreeSet<String>, CommandError> {
-    Ok(Layouts::new(conn, &SystemClock)
-        .get(wristband_id)?
-        .elements
-        .into_iter()
-        .filter(|element| matches!(element.kind, ElementKindDto::Qr { .. }))
-        .map(|element| element.column.to_lowercase())
-        .collect())
+/// Resolve exactly the same QR bindings as the renderer. A repeated element still refers to one column.
+fn identity_columns(columns: &[ColumnDto], elements: &[ElementDto]) -> BTreeSet<usize> {
+    let mut positions: BTreeSet<_> = elements
+        .iter()
+        .filter(|e| matches!(e.kind, ElementKindDto::Qr { .. }))
+        .filter_map(|e| super::canvas::column_index(columns, &e.column))
+        .collect();
+    positions.extend(columns.iter().enumerate().filter_map(|(index, column)| {
+        matches!(
+            column.kind,
+            ColumnKindDto::Uid { .. } | ColumnKindDto::Sequential { .. }
+        )
+        .then_some(index)
+    }));
+    positions
 }
 
-/// The distinct, non-empty values used for QR elements or numbered rows.
-/// UID columns are already registered when drawn.
+struct EnteredCodes {
+    source: &'static str,
+    fresh: HashSet<String>,
+    duplicates: HashSet<String>,
+}
+
+/// Validate newly entered rows when requested. Older locked projects can still reconcile their
+/// historical registry on transfer and reprint the original values.
 fn entered_codes(
     conn: &Connection,
     wristband_id: &str,
-) -> Result<(&'static str, HashSet<String>, HashSet<String>), CommandError> {
+    validate_from: Option<u32>,
+) -> Result<EnteredCodes, CommandError> {
+    let layout = Layouts::new(conn, &SystemClock).get(wristband_id)?;
+    scan_entries(conn, wristband_id, &layout.elements, validate_from)
+}
+
+pub(super) fn validate_binding(
+    conn: &Connection,
+    id: &str,
+    elements: &[ElementDto],
+) -> Result<(), CommandError> {
+    scan_entries(conn, id, elements, Some(1)).map(|_| ())
+}
+
+fn scan_entries(
+    conn: &Connection,
+    wristband_id: &str,
+    elements: &[ElementDto],
+    validate_from: Option<u32>,
+) -> Result<EnteredCodes, CommandError> {
     let datasets = Datasets::new(conn, &SystemClock);
     let data = datasets.data(wristband_id)?;
-    let source = if data.source == Some(DataSourceDto::Imported) {
-        "imported"
-    } else {
-        "manual"
+    let positions = identity_columns(&data.columns, elements);
+    let mut result = EnteredCodes {
+        source: if data.source == Some(DataSourceDto::Imported) {
+            "imported"
+        } else {
+            "manual"
+        },
+        fresh: HashSet::new(),
+        duplicates: HashSet::new(),
     };
-    let wanted = qr_columns(conn, wristband_id)?;
-    let positions: Vec<usize> = data
-        .columns
-        .iter()
-        .enumerate()
-        .filter(|(_, column)| match column.kind {
-            ColumnKindDto::Uid { .. } => false,
-            ColumnKindDto::Sequential { .. } => true,
-            _ => wanted.contains(&column.name.to_lowercase()),
-        })
-        .map(|(index, _)| index)
-        .collect();
     if positions.is_empty() {
-        return Ok((source, HashSet::new(), HashSet::new()));
+        return Ok(result);
     }
-    let mut codes = HashSet::new();
-    let mut duplicates = HashSet::new();
+    let mut foreign_owner = conn.prepare(
+        "SELECT 1 FROM dataset_issued_codes WHERE code = ?1 AND wristband_id <> ?2 LIMIT 1",
+    )?;
+    let mut seen = HashSet::new();
     let mut offset = 0;
     while offset < data.row_count {
         let page = datasets.rows(wristband_id, offset, ROWS_PAGE)?;
         if page.rows.is_empty() {
             break;
         }
-        for row in &page.rows {
-            for &position in &positions {
-                if let Some(cell) = row.cells.get(position)
-                    && !cell.is_empty()
-                    && !codes.insert(cell.clone())
-                {
-                    duplicates.insert(cell.clone());
+        for row in page.rows {
+            let validate = validate_from.is_some_and(|first| row.no >= first);
+            for &index in &positions {
+                let column = &data.columns[index];
+                let code = row.cells.get(index).map(String::as_str).unwrap_or_default();
+                let error = |key| {
+                    CommandError::validation(
+                        "codes",
+                        Message::new(key)
+                            .with("row", row.no)
+                            .with("column", column.name.clone()),
+                    )
+                };
+                if validate && !code.starts_with(char::is_alphanumeric) {
+                    return Err(error("print.codePrefix"));
+                }
+                if code.is_empty() {
+                    continue;
+                }
+                if validate && foreign_owner.exists(params![code, wristband_id])? {
+                    return Err(error("print.otherOwner"));
+                }
+                if !seen.insert(code.to_owned()) {
+                    if validate {
+                        return Err(error("print.duplicateCode"));
+                    }
+                    result.duplicates.insert(code.to_owned());
+                }
+                if !matches!(column.kind, ColumnKindDto::Uid { .. }) {
+                    result.fresh.insert(code.to_owned());
                 }
             }
         }
         offset += ROWS_PAGE;
     }
-    Ok((source, codes, duplicates))
+    Ok(result)
+}
+
+pub(crate) fn validate_issuance(
+    conn: &Connection,
+    id: &str,
+    first_row: u32,
+) -> Result<(), CommandError> {
+    entered_codes(conn, id, Some(first_row))?;
+    ensure_no_clash(conn, id)?;
+    ensure_unique_owner(conn, id)
+}
+
+/// Recheck ownership at issuance, including reservations whose original wristband was removed.
+pub(super) fn ensure_unique_owner(conn: &Connection, id: &str) -> Result<(), CommandError> {
+    let count: u32 = conn.query_row(
+        "SELECT COUNT(*) FROM dataset_issued_codes AS current
+         WHERE current.wristband_id = ?1 AND current.status = 'active' AND EXISTS (
+             SELECT 1 FROM dataset_issued_codes AS other
+             WHERE other.code = current.code AND other.wristband_id <> current.wristband_id)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if count > 0 {
+        return Err(CommandError::validation(
+            "codes",
+            Message::new("error.generate.codeClash").with("count", count),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn note_new_rows(
+    conn: &Connection,
+    id: &str,
+    first_row: u32,
+) -> Result<(), CommandError> {
+    let codes = entered_codes(conn, id, Some(first_row))?;
+    reconcile(conn, id, codes)
 }
 
 /// Tracks the wristband's entered codes locally: retires codes that are
 /// gone, records new ones, and refreshes its clashes against the codes
 /// other wristbands on this PC still hold.
 pub fn note_entered(conn: &Connection, wristband_id: &str) -> Result<(), CommandError> {
+    let codes = entered_codes(conn, wristband_id, None)?;
+    reconcile(conn, wristband_id, codes)
+}
+
+fn reconcile(
+    conn: &Connection,
+    wristband_id: &str,
+    codes: EnteredCodes,
+) -> Result<(), CommandError> {
     let project_id = Projects::new(conn, &SystemClock)
         .get_wristband(wristband_id)?
         .project_id;
     let now = SystemClock.now_unix_ms();
-    let (source, fresh, duplicates) = entered_codes(conn, wristband_id)?;
+    let EnteredCodes {
+        source,
+        fresh,
+        duplicates,
+    } = codes;
     let known: Vec<String> = {
         let mut statement = conn
             .prepare(
@@ -130,10 +231,7 @@ pub fn note_entered(conn: &Connection, wristband_id: &str) -> Result<(), Command
             .map_err(storage)?;
     }
     conn.execute(
-        "DELETE FROM dataset_code_clashes
-         WHERE wristband_id = ?1 AND code NOT IN (
-            SELECT code FROM dataset_issued_codes WHERE wristband_id = ?1 AND status = 'active'
-         )",
+        "DELETE FROM dataset_code_clashes WHERE wristband_id = ?1",
         [wristband_id],
     )
     .map_err(storage)?;

@@ -58,7 +58,7 @@ pub fn update(
     }
     if updated.quantity != current.quantity {
         datasets.resize(id, &current.project_id, updated.quantity)?;
-        super::codes::note_entered(&conn, id)?;
+        super::codes::note_new_rows(&conn, id, current.quantity + 1)?;
     }
     stock::sync_reservation(&tx, id)?;
     tx.commit()?;

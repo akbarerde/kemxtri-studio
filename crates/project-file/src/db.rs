@@ -273,18 +273,19 @@ pub fn applied_migrations(conn: &Connection) -> Result<Vec<AppliedMigration>, Db
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Whether this build can open a recorded module version in a database or backup manifest.
+pub fn supports_module(modules: &[ModuleMigrations], name: &str, version: u32) -> bool {
+    RETIRED_MODULES.contains(&name)
+        || modules
+            .iter()
+            .any(|m| m.module == name && version as usize <= m.steps.len())
+}
+
 /// Fails with [`DbError::NewerData`] when the database holds a module this
 /// app doesn't know, or a version past the module's last step here.
 pub fn ensure_not_newer(conn: &Connection, modules: &[ModuleMigrations]) -> Result<(), DbError> {
     for applied in applied_migrations(conn)? {
-        if RETIRED_MODULES.contains(&applied.module.as_str()) {
-            continue;
-        }
-        let known = modules
-            .iter()
-            .find(|m| m.module == applied.module)
-            .is_some_and(|m| applied.version as usize <= m.steps.len());
-        if !known {
+        if !supports_module(modules, &applied.module, applied.version) {
             return Err(DbError::NewerData);
         }
     }

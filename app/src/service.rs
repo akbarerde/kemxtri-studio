@@ -54,15 +54,37 @@ impl Service {
         Ok(Projects::new(&conn, &SystemClock).list_projects()?)
     }
 
-    pub fn create_project(&self, name: String) -> Result<ProjectDto, CommandError> {
+    pub fn create_project(
+        &self,
+        name: String,
+        description: String,
+        organizer: String,
+    ) -> Result<ProjectDto, CommandError> {
         let conn = self.state.lock_db()?;
         let tx = conn.unchecked_transaction()?;
         let project = Projects::new(&conn, &SystemClock).create_project(ProjectInput {
             name,
-            description: String::new(),
+            description,
+            organizer,
         })?;
         tx.commit()?;
         Ok(project)
+    }
+
+    pub fn create_wristband(
+        &self,
+        project_id: &str,
+        input: WristbandInput,
+    ) -> Result<WristbandDto, CommandError> {
+        let conn = self.state.lock_db()?;
+        let tx = conn.unchecked_transaction()?;
+        let wristband = Projects::new(&conn, &SystemClock).add_wristband(project_id, input)?;
+        tx.commit()?;
+        Ok(wristband)
+    }
+
+    pub fn delete_project(&self, id: &str) -> Result<(), CommandError> {
+        cascade::delete_project(&self.state, id)
     }
 
     pub fn list_wristbands(&self, project_id: &str) -> Result<Vec<WristbandDto>, CommandError> {
@@ -212,8 +234,9 @@ impl Service {
         preset: PresetDto,
         column: &str,
         with_qr: bool,
+        draft: &[ElementDto],
     ) -> Result<Vec<ElementDto>, CommandError> {
-        canvas::presets(&self.state, id, preset, column, with_qr)
+        canvas::presets_for_draft(&self.state, id, preset, column, with_qr, draft)
     }
 
     /// Row 1 rendered as PNG bytes, with its problems as display text.

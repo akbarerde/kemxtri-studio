@@ -61,7 +61,7 @@ pub fn create(
         }
         datasets.create(id, &wristband.project_id, columns, wristband.quantity)?;
     }
-    codes::note_entered(&conn, id)?;
+    codes::note_new_rows(&conn, id, 1)?;
     status::sync(&conn, &state.assets_dir, id)?;
     let data = datasets.data(id)?;
     tx.commit()?;
@@ -106,7 +106,7 @@ pub fn import_file(
         )?;
         stock::sync_reservation(&tx, &updated.id)?;
     }
-    codes::note_entered(&conn, id)?;
+    codes::note_new_rows(&conn, id, 1)?;
     status::sync(&conn, &state.assets_dir, id)?;
     let data = datasets.data(id)?;
     tx.commit()?;
@@ -153,8 +153,9 @@ pub fn append_file(
     let projects = Projects::new(&conn, &SystemClock);
     let datasets = Datasets::new(&conn, &SystemClock);
     let current = projects.get_wristband(id)?;
+    let first_new_row = datasets.data(id)?.row_count + 1;
     datasets.append(id, header.as_deref(), rows)?;
-    codes::note_entered(&conn, id)?;
+    codes::note_new_rows(&conn, id, first_new_row)?;
     let data = datasets.data(id)?;
     let updated = projects.update_wristband(
         id,
@@ -187,6 +188,7 @@ pub fn rows(
 pub fn csv(state: &AppState, id: &str) -> Result<String, CommandError> {
     let conn = state.lock_db()?;
     wristband(&conn, id)?;
+    codes::validate_issuance(&conn, id, 1)?;
     Ok(Datasets::new(&conn, &SystemClock).csv(id)?)
 }
 

@@ -157,7 +157,7 @@ pub fn inspect(state: &AppState, path: &Path) -> Result<BackupSummaryDto, Comman
 /// Print history recorded after the backup was taken: issued codes, export
 /// locks (with their events), and export runs. A whole-database restore
 /// would silently roll these back (the same codes could print again), so
-/// restore re-applies them for wristbands the restored data still holds.
+/// restore keeps code reservations even when their wristband is absent.
 type PreservedCode = (String, String, String, String, String, i64, Option<i64>);
 type PreservedRun = (String, String, String, String, i64, i64, i64, i64, i64);
 
@@ -254,25 +254,29 @@ fn apply_preserved(conn: &Connection, kept: &Preserved) -> Result<(), CommandErr
             .map_err(DbError::from)?
             .is_some())
     };
+    let restored_at = SystemClock.now_unix_ms();
     for (code, wristband_id, project_id, source, status, issued_at_ms, retired_at_ms) in &kept.codes
     {
-        if wristband_exists(wristband_id)? {
-            tx.execute(
-                "INSERT OR IGNORE INTO dataset_issued_codes \
+        let (status, retired_at_ms) = if wristband_exists(wristband_id)? {
+            (status.as_str(), *retired_at_ms)
+        } else {
+            ("retired", Some(retired_at_ms.unwrap_or(restored_at)))
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO dataset_issued_codes \
                  (code, wristband_id, project_id, source, status, issued_at_ms, retired_at_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    code,
-                    wristband_id,
-                    project_id,
-                    source,
-                    status,
-                    issued_at_ms,
-                    retired_at_ms
-                ],
-            )
-            .map_err(DbError::from)?;
-        }
+            params![
+                code,
+                wristband_id,
+                project_id,
+                source,
+                status,
+                issued_at_ms,
+                retired_at_ms
+            ],
+        )
+        .map_err(DbError::from)?;
     }
     for (wristband_id, locked_at_ms, exported) in &kept.locks {
         if !wristband_exists(wristband_id)? {
@@ -389,14 +393,17 @@ pub fn restore(state: &AppState, path: &Path) -> Result<(), CommandError> {
     let mut conn = state.lock_db()?;
     write_backup_locked(state, &conn, &safety)?;
     // Print history recorded after this backup (issued codes, locks, runs)
-    // must not be rolled back by the swap: capture it now, re-apply after.
+    // must not be rolled back by the swap. Merge it into the staged copy first.
     let preserved = capture_preserved(&conn)?;
+    {
+        let staged = Connection::open(&opened.db).map_err(DbError::from)?;
+        apply_preserved(&staged, &preserved)?;
+    }
     // SQLite's backup API copies the pages into the open connection in one
     // transaction: every later command sees the restored data, and a
     // failure leaves the current data as it was.
     conn.restore(MAIN_DB, &opened.db, None::<fn(rusqlite::backup::Progress)>)
         .map_err(DbError::from)?;
-    apply_preserved(&conn, &preserved)?;
     drop(conn);
     startup::log(&format!(
         "Restored {} (made by {} at {} ms); the data before it is in {}",
@@ -621,12 +628,11 @@ fn open_backup(state: &AppState, path: &Path) -> Result<Opened, CommandError> {
         return Err(not_a_backup());
     }
     let modules = all_migrations();
-    let known = |module: &str, version: u32| {
-        modules
-            .iter()
-            .any(|m| m.module == module && version as usize <= m.steps.len())
-    };
-    if !manifest.schema.iter().all(|(m, v)| known(m, *v)) {
+    if !manifest
+        .schema
+        .iter()
+        .all(|(name, version)| crate::db::supports_module(&modules, name, *version))
+    {
         return Err(newer_backup());
     }
 

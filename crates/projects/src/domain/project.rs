@@ -39,32 +39,63 @@ impl Description {
     }
 }
 
+/// A trimmed, optional organizing party of at most
+/// [`Organizer::MAX`] characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Organizer(String);
+
+impl Organizer {
+    pub(crate) const MAX: usize = 200;
+
+    pub(crate) fn parse(raw: &str) -> Result<Self, DomainError> {
+        bounded_text(raw, "organizer", Self::MAX, true).map(Self)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A project as stored. Timestamps are Unix milliseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Project {
     pub(crate) id: ProjectId,
     pub(crate) name: ProjectName,
     pub(crate) description: Description,
+    pub(crate) organizer: Organizer,
     pub(crate) created_at_ms: i64,
     pub(crate) updated_at_ms: i64,
 }
 
 impl Project {
     /// A new project with a fresh id, created and updated at `now_ms`.
-    pub(crate) fn new(name: ProjectName, description: Description, now_ms: i64) -> Self {
+    pub(crate) fn new(
+        name: ProjectName,
+        description: Description,
+        organizer: Organizer,
+        now_ms: i64,
+    ) -> Self {
         Self {
             id: ProjectId::new(),
             name,
             description,
+            organizer,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         }
     }
 
     /// Replaces the editable fields and marks the project updated.
-    pub(crate) fn edit(&mut self, name: ProjectName, description: Description, now_ms: i64) {
+    pub(crate) fn edit(
+        &mut self,
+        name: ProjectName,
+        description: Description,
+        organizer: Organizer,
+        now_ms: i64,
+    ) {
         self.name = name;
         self.description = description;
+        self.organizer = organizer;
         self.updated_at_ms = now_ms;
     }
 }

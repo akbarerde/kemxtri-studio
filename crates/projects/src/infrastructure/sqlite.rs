@@ -6,9 +6,9 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
 use crate::application::ports::{ProjectRepository, ProjectRow, RepoError, WristbandRow};
 use crate::domain::{
-    Category, Description, DomainError, Material, Project, ProjectId, ProjectName, Quantity,
-    SecurityCut, Wristband, WristbandDescription, WristbandId, WristbandName, WristbandSettings,
-    WristbandStatus,
+    Category, Description, DomainError, Material, Organizer, Project, ProjectId, ProjectName,
+    Quantity, SecurityCut, Wristband, WristbandDescription, WristbandId, WristbandName,
+    WristbandSettings, WristbandStatus,
 };
 
 /// Stores projects in `projects_projects` and wristbands in
@@ -21,7 +21,8 @@ impl<'a> SqliteProjectRepository<'a> {
     }
 }
 
-const PROJECT_SELECT: &str = "SELECT p.id, p.name, p.description, p.created_at_ms, p.updated_at_ms,
+const PROJECT_SELECT: &str = "SELECT p.id, p.name, p.description, p.organizer, p.created_at_ms,
+        p.updated_at_ms,
         (SELECT COUNT(*) FROM projects_wristbands w WHERE w.project_id = p.id)
     FROM projects_projects p";
 
@@ -75,12 +76,13 @@ impl ProjectRepository for SqliteProjectRepository<'_> {
 
     fn insert_project(&self, p: &Project) -> Result<(), RepoError> {
         self.0.execute(
-            "INSERT INTO projects_projects (id, name, description, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO projects_projects (id, name, description, organizer, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 p.id.to_string(),
                 p.name.as_str(),
                 p.description.as_str(),
+                p.organizer.as_str(),
                 p.created_at_ms,
                 p.updated_at_ms
             ],
@@ -90,12 +92,13 @@ impl ProjectRepository for SqliteProjectRepository<'_> {
 
     fn update_project(&self, p: &Project) -> Result<(), RepoError> {
         self.0.execute(
-            "UPDATE projects_projects SET name = ?2, description = ?3, updated_at_ms = ?4
+            "UPDATE projects_projects SET name = ?2, description = ?3, organizer = ?4, updated_at_ms = ?5
              WHERE id = ?1",
             params![
                 p.id.to_string(),
                 p.name.as_str(),
                 p.description.as_str(),
+                p.organizer.as_str(),
                 p.updated_at_ms
             ],
         )?;
@@ -294,6 +297,7 @@ struct RawProject {
     id: String,
     name: String,
     description: String,
+    organizer: String,
     created_at_ms: i64,
     updated_at_ms: i64,
     wristband_count: u32,
@@ -305,9 +309,10 @@ impl RawProject {
             id: r.get(0)?,
             name: r.get(1)?,
             description: r.get(2)?,
-            created_at_ms: r.get(3)?,
-            updated_at_ms: r.get(4)?,
-            wristband_count: r.get(5)?,
+            organizer: r.get(3)?,
+            created_at_ms: r.get(4)?,
+            updated_at_ms: r.get(5)?,
+            wristband_count: r.get(6)?,
         })
     }
 
@@ -317,6 +322,7 @@ impl RawProject {
                 id: parse_id(&self.id)?,
                 name: ProjectName::parse(&self.name)?,
                 description: Description::parse(&self.description)?,
+                organizer: Organizer::parse(&self.organizer)?,
                 created_at_ms: self.created_at_ms,
                 updated_at_ms: self.updated_at_ms,
             },
