@@ -2764,6 +2764,14 @@ pub static EN: &[(&str, &str, &str)] = &[
     ("projects.addWristband", "Add wristband", ""),
     ("projects.addWristbandEllipsis", "Add wristband…", ""),
     ("projects.backToProjects", "Back to projects", ""),
+    ("delete.rowAction", "Delete {name}", ""),
+    ("delete.wristbandNamed", "Delete “{name}”?", ""),
+    (
+        "delete.consequences",
+        "Artwork, data, layouts and export history are removed from Studio. Issued codes are retired and cannot be issued again.",
+        "",
+    ),
+    ("delete.failed", "Could not delete {name}. {reason}", ""),
     ("projects.deleteMany", "Delete projects", ""),
     (
         "projects.deleteManyQuestion",
@@ -3288,6 +3296,7 @@ pub static EN: &[(&str, &str, &str)] = &[
     ("table.nextPage", "Go to next page", ""),
     ("table.page", "Page {page} of {pages}", ""),
     ("table.previousPage", "Go to previous page", ""),
+    ("table.fixedPageSize", "{count} rows per page", ""),
     ("table.rowsPerPage", "Rows per page", ""),
     ("table.selectAll", "Select all on this page", ""),
     ("table.selectRow", "Select row", ""),

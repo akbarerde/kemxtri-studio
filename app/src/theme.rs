@@ -1,7 +1,7 @@
-use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, SharedString, px, rgb};
+use gpui_kit::component::theme::{Theme, ThemeMode, oklch};
+use gpui_kit::{App, SharedString, px};
 
-/// Font families resolved from the registered bundled faces.
+/// Font families for the desktop shell and fixed-width production data.
 #[derive(Clone)]
 pub struct Fonts {
     pub sans: SharedString,
@@ -9,7 +9,7 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// Picks the bundled Geist / Geist Mono faces by family name.
+    /// Use the bundled Geist UI face and the Windows monospace stack.
     pub fn pick(cx: &App) -> Self {
         let names = cx.text_system().all_font_names();
         let find = |pred: &dyn Fn(&str) -> bool| {
@@ -18,8 +18,7 @@ impl Fonts {
                 .find(|name| pred(&name.to_lowercase()))
                 .cloned()
         };
-        let mono = find(&|l| l.contains("geist") && l.contains("mono"))
-            .unwrap_or_else(|| "Consolas".into());
+        let mono = find(&|name| name == "consolas").unwrap_or_else(|| "Courier New".into());
         let sans = find(&|l| l.contains("geist") && !l.contains("mono"))
             .unwrap_or_else(|| ".SystemUIFont".into());
         Self {
@@ -29,143 +28,101 @@ impl Fonts {
     }
 }
 
-/// Applies the KEMXTRI zinc design tokens to the global theme.
+/// shadcn/ui Nova bcivVNCa. Change mode before editing its resolved colors.
 pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
-    Theme::update(cx, |theme| {
-        theme.font_family = fonts.sans.clone();
-        theme.mono_font_family = fonts.mono.clone();
-        theme.mono_font_size = px(14.);
-        theme.radius = px(10.);
-        theme.radius_lg = px(16.);
-        apply_colors(theme, dark);
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    Theme::update(cx, |t| {
+        t.font_family = fonts.sans.clone();
+        t.mono_font_family = fonts.mono.clone();
+        t.font_size = px(16.);
+        t.mono_font_size = px(14.);
+        t.radius = px(8.);
+        t.radius_lg = px(10.);
+
+        let white = oklch(1., 0., 0.);
+        let z50 = oklch(0.985, 0., 0.);
+        let z100 = oklch(0.967, 0.001, 286.375);
+        let z200 = oklch(0.92, 0.004, 286.32);
+        let z300 = oklch(0.871, 0.006, 286.286);
+        let z400 = oklch(0.705, 0.015, 286.067);
+        let z500 = oklch(0.552, 0.016, 285.938);
+        let z600 = oklch(0.442, 0.017, 285.786);
+        let z700 = oklch(0.37, 0.013, 285.805);
+        let z800 = oklch(0.274, 0.006, 286.033);
+        let z900 = oklch(0.21, 0.006, 285.885);
+        let z950 = oklch(0.141, 0.005, 285.823);
+
+        t.background = if dark { z950 } else { white };
+        t.foreground = if dark { z50 } else { z950 };
+        t.group_box = if dark { z900 } else { white };
+        t.group_box_foreground = t.foreground;
+        t.popover = t.group_box;
+        t.popover_foreground = t.foreground;
+        t.primary = if dark { z200 } else { z900 };
+        t.primary_foreground = if dark { z900 } else { z50 };
+        t.secondary = if dark { z800 } else { z100 };
+        t.secondary_foreground = if dark { z50 } else { z900 };
+        t.muted = t.secondary;
+        t.muted_foreground = if dark { z400 } else { z500 };
+        t.accent = t.secondary;
+        t.accent_foreground = t.secondary_foreground;
+        t.danger = if dark {
+            oklch(0.704, 0.191, 22.216)
+        } else {
+            oklch(0.577, 0.245, 27.325)
+        };
+        t.border = if dark { white.opacity(0.10) } else { z200 };
+        t.input = if dark { white.opacity(0.15) } else { z200 };
+        t.ring = if dark { z500 } else { z400 };
+        t.sidebar = if dark { z900 } else { z50 };
+        t.sidebar_foreground = t.foreground;
+        t.sidebar_primary = if dark {
+            oklch(0.488, 0.243, 264.376)
+        } else {
+            z900
+        };
+        t.sidebar_primary_foreground = z50;
+        t.sidebar_accent = t.accent;
+        t.sidebar_accent_foreground = t.accent_foreground;
+        t.sidebar_border = t.border;
+        [t.chart_1, t.chart_2, t.chart_3, t.chart_4, t.chart_5] = [z300, z500, z600, z700, z800];
+
+        t.primary_hover = t.primary.opacity(0.9);
+        t.primary_active = t.primary.opacity(0.8);
+        t.secondary_hover = if dark { z700 } else { z200 };
+        t.secondary_active = t.secondary_hover;
+        t.danger_foreground = if dark { z950 } else { white };
+        t.danger_hover = t.danger.opacity(0.9);
+        t.danger_active = t.danger.opacity(0.8);
+        t.caret = t.foreground;
+        t.link = t.primary;
+        t.selection = if dark { z700 } else { z300 };
+        t.skeleton = t.muted;
+        t.colors.list = t.background;
+        t.list_hover = t.accent;
+        t.list_active = t.accent;
+        t.table = t.background;
+        t.table_head = t.muted;
+        t.table_head_foreground = t.foreground;
+        t.title_bar = t.background;
+        t.title_bar_border = t.border;
+        t.scrollbar_thumb = t.ring;
     });
 }
 
-/// Switches the palette without touching the registered font families.
 pub fn set_dark(cx: &mut App, dark: bool) {
-    Theme::update(cx, |theme| apply_colors(theme, dark));
-}
-
-fn apply_colors(theme: &mut Theme, dark: bool) {
-    fn c(hex: u32) -> Hsla {
-        rgb(hex).into()
-    }
-    theme.mode = if dark {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
+    let theme = Theme::global(cx);
+    let fonts = Fonts {
+        sans: theme.font_family.clone(),
+        mono: theme.mono_font_family.clone(),
     };
-
-    if dark {
-        theme.background = c(0x18181b);
-        theme.foreground = c(0xfafafa);
-        theme.primary = c(0xe4e4e7);
-        theme.primary_foreground = c(0x27272a);
-        theme.primary_hover = c(0xd4d4d8);
-        theme.primary_active = c(0xd4d4d8);
-        theme.secondary = c(0x27272a);
-        theme.secondary_foreground = c(0xfafafa);
-        theme.secondary_hover = c(0x3f3f46);
-        theme.muted = c(0x27272a);
-        theme.muted_foreground = c(0xa1a1aa);
-        theme.accent = c(0x27272a);
-        theme.accent_foreground = c(0xfafafa);
-        theme.border = Hsla {
-            h: 0.,
-            s: 0.,
-            l: 1.,
-            a: 0.1,
-        };
-        theme.input = Hsla {
-            h: 0.,
-            s: 0.,
-            l: 1.,
-            a: 0.15,
-        };
-        theme.ring = c(0x71717a);
-        theme.caret = c(0xfafafa);
-        theme.popover = c(0x27272a);
-        theme.popover_foreground = c(0xfafafa);
-        theme.danger = c(0xf87171);
-        theme.danger_foreground = c(0x18181b);
-        theme.danger_hover = c(0xfca5a5);
-        theme.danger_active = c(0xf87171);
-        theme.link = c(0xe4e4e7);
-        theme.selection = c(0x3f3f46);
-        theme.skeleton = c(0x27272a);
-        theme.sidebar = c(0x27272a);
-        theme.sidebar_foreground = c(0xfafafa);
-        theme.sidebar_accent = c(0x3f3f46);
-        theme.sidebar_accent_foreground = c(0xfafafa);
-        theme.sidebar_border = Hsla {
-            h: 0.,
-            s: 0.,
-            l: 1.,
-            a: 0.1,
-        };
-        // Preset quirk kept faithful: blue sidebar primary in dark.
-        theme.sidebar_primary = c(0x4f46e5);
-        theme.sidebar_primary_foreground = c(0xfafafa);
-        theme.colors.list = c(0x18181b);
-        theme.colors.list_active = c(0x27272a);
-        theme.table = c(0x18181b);
-        theme.table_head = c(0x27272a);
-        theme.table_head_foreground = c(0xfafafa);
-        theme.title_bar = c(0x18181b);
-        theme.title_bar_border = Hsla {
-            h: 0.,
-            s: 0.,
-            l: 1.,
-            a: 0.1,
-        };
-        theme.scrollbar_thumb = c(0x52525b);
-    } else {
-        theme.background = c(0xffffff);
-        theme.foreground = c(0x18181b);
-        theme.primary = c(0x27272a);
-        theme.primary_foreground = c(0xfafafa);
-        theme.primary_hover = c(0x3f3f46);
-        theme.primary_active = c(0x3f3f46);
-        theme.secondary = c(0xf4f4f5);
-        theme.secondary_foreground = c(0x18181b);
-        theme.secondary_hover = c(0xe4e4e7);
-        theme.muted = c(0xf4f4f5);
-        theme.muted_foreground = c(0x71717a);
-        theme.accent = c(0xf4f4f5);
-        theme.accent_foreground = c(0x18181b);
-        theme.border = c(0xe4e4e7);
-        theme.input = c(0xe4e4e7);
-        theme.ring = c(0xa1a1aa);
-        theme.caret = c(0x18181b);
-        theme.popover = c(0xffffff);
-        theme.popover_foreground = c(0x18181b);
-        theme.danger = c(0xdc2626);
-        theme.danger_foreground = c(0xffffff);
-        theme.danger_hover = c(0xb91c1c);
-        theme.danger_active = c(0x991b1b);
-        theme.link = c(0x27272a);
-        theme.selection = c(0xd4d4d8);
-        theme.skeleton = c(0xf4f4f5);
-        theme.sidebar = c(0xfafafa);
-        theme.sidebar_foreground = c(0x18181b);
-        theme.sidebar_accent = c(0xf4f4f5);
-        theme.sidebar_accent_foreground = c(0x18181b);
-        theme.sidebar_border = c(0xe4e4e7);
-        theme.sidebar_primary = c(0x27272a);
-        theme.sidebar_primary_foreground = c(0xfafafa);
-        theme.colors.list = c(0xffffff);
-        theme.colors.list_active = c(0xf4f4f5);
-        theme.table = c(0xffffff);
-        theme.table_head = c(0xf4f4f5);
-        theme.table_head_foreground = c(0x18181b);
-        theme.title_bar = c(0xffffff);
-        theme.title_bar_border = c(0xe4e4e7);
-        theme.scrollbar_thumb = c(0xa1a1aa);
-    }
-
-    theme.chart_1 = c(0xd4d4d8);
-    theme.chart_2 = c(0x71717a);
-    theme.chart_3 = c(0x52525b);
-    theme.chart_4 = c(0x3f3f46);
-    theme.chart_5 = c(0x27272a);
+    apply(cx, &fonts, dark);
 }

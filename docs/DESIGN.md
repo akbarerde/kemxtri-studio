@@ -1,289 +1,201 @@
----
-name: KEMXTRI Studio
-description: GPUI Kit design system — native, quiet, precise desktop interface (gpui-kit 0.13).
-framework:
-  gpuiKit: "0.13.0"
-  gpui: "gpui-pre 0.3.16 (pinned GPUI snapshot)"
-  layers: ["gpui", "gpui-base", "gpui-component", "gpui-kit"]
-fonts:
-  sans: "Geist Variable"
-  mono: "Geist Mono Variable"
-  heading: "Bricolage Grotesque Variable"
-theme:
-  mode: "light | dark (persisted in settings.json)"
-  radius: "10px"
-  radiusLarge: "16px"
-  controlHeight: "32px (small)"
-assets:
-  icons: "gpui-kit-assets full catalog (AllAssets)"
-  brand: "app/assets/brand/"
-  appIcon: "app/assets/brand/favicon.ico (embedded via build.rs)"
-language: "English only (locked; no option in Settings yet)"
----
+# Design System KEMXTRI Studio
 
-# Design System — GPUI Kit
+Gunakan panduan ini saat membuat atau meninjau antarmuka desktop KEMXTRI Studio. Sumber visualnya adalah **shadcn/ui Nova dengan preset `bcivVNCa`**. GPUI Kit 0.13 menangani kontrol, fokus, keyboard, overlay, dan jendela Windows. Aplikasi memuat font dan ikon dari aset lokal. [Preset resmi](https://ui.shadcn.com/create?preset=bcivVNCa) · [GPUI Kit Design Guides](https://gpui-kit.com/docs/design-guides)
 
-This document defines how KEMXTRI Studio is designed and built on
-**GPUI Kit** (`gpui-kit 0.13`, pinned GPUI snapshot `gpui-pre 0.3.16`).
-It follows the [GPUI Kit Design Guides](https://gpui-kit.com/docs/design-guides):
-native, quiet, precise desktop interfaces where content, hierarchy,
-and interaction carry the experience.
+## 1. Identitas preset
 
-## Architecture
+Snapshot ini diverifikasi menggunakan shadcn CLI **4.24.1**. Tabel warna berasal dari CSS yang dihasilkan CLI, dan ukuran komponen berasal dari resep `base-nova`. `base` adalah pilihan pustaka primitif untuk membaca referensi web. Kode preset menentukan sepuluh pilihan berikut. [shadcn CLI](https://ui.shadcn.com/docs/cli#preset) · [Paket CLI 4.24.1](https://registry.npmjs.org/shadcn/4.24.1)
 
-| Layer | Role |
-| ----- | ---- |
-| `gpui` (`gpui-pre`) | UI runtime: entities, windows, elements, layout, rendering |
-| `gpui-base` | Unstyled behavior: state, focus, overlays, virtual lists, semantic tokens |
-| `gpui-component` | Styled component library: 75+ components, themes, data tables, charts, dock, code editor |
-| `gpui-kit` | One-dependency entry point re-exporting GPUI + Base + Component + assets |
+```json
+{
+  "style": "nova",
+  "baseColor": "zinc",
+  "theme": "zinc",
+  "chartColor": "zinc",
+  "font": "geist",
+  "fontHeading": "inherit",
+  "iconLibrary": "lucide",
+  "radius": "default",
+  "menuColor": "default",
+  "menuAccent": "subtle"
+}
+```
 
-The app depends on `gpui-kit` only. All component features are
-enabled in the workspace manifest (`decimal`, `speech`, `syntect`,
-and the full `tree-sitter` grammar set for the code editor);
-`gpui-fast`, `inspector`, and `profiler` stay off — those are
-renderer/tooling variants, not components.
+Untuk memeriksa asal nilai, jalankan `npx --yes shadcn@4.24.1 preset decode bcivVNCa --json`. Untuk menghasilkan pembanding komponen, jalankan perintah berikut di direktori referensi kosong di luar workspace Rust. CSS yang dihasilkan ada di `nova-reference/src/index.css`. Komponen yang ditambahkan dengan CLI memakai preset pada `nova-reference/components.json`.
 
-## Principles
+```sh
+npx --yes shadcn@4.24.1 init --preset bcivVNCa --base base --template vite --name nova-reference --no-monorepo --yes
+```
 
-1. **Clarity before personality.** The primary task and next action read clearly before any brand expression.
-2. **Composition before invention.** Start from Kit components; create a primitive only when its behavior is genuinely new.
-3. **Tokens before values.** Colors, radii, spacing, and type come from `cx.theme()` semantic roles — never isolated literals at call sites.
-4. **Desktop before web convention.** Persistent sidebar, tabs, menus, keyboard paths, and region-owned scrolling are the structure.
-5. **State must be visible.** Hover, focus, selection, disabled, loading, validation, and destructive states each look distinct.
-6. **Geometry explains containment.** Radii, insets, and hairlines describe one hierarchy; nested surfaces use concentric radii (`inner ≈ max(0, outer − gap)`).
+## 2. Warna semantik
 
-## Color & themes
+Setiap sel warna berisi argumen CSS `oklch(L C h / alpha)`. Kolom terakhir menunjuk field pada tema GPUI Kit 0.13. Di lapisan tema Rust, `gpui_kit::component::theme::oklch(l, c, h)` menerima lightness 0–1, chroma, dan hue dalam derajat. Pertahankan alpha saat menggambar di atas permukaan yang berbeda. Contohnya, `oklch(1.0, 0.0, 0.0).opacity(0.10)` adalah garis batas mode gelap. [Theming shadcn/ui](https://ui.shadcn.com/docs/theming) · [API warna GPUI Kit](https://docs.rs/gpui-component/0.13.0/gpui_component/theme/fn.oklch.html)
 
-Read every color from `cx.theme()` by semantic role:
-`background`/`foreground` (main surface/text), `card`/`popover`/
-`sidebar` (+ foregrounds), `muted`/`muted_foreground` (supporting
-information), `primary` (principal action/selection), `border`/
-`input` (structure), `ring` (focus), `danger` (destructive only),
-`chart_1…chart_5` (data series). Never encode meaning by color
-alone, and verify custom surfaces in light and dark.
+| Token preset | Terang | Gelap | Field GPUI |
+| --- | --- | --- | --- |
+| `--background` | `1 0 0` | `0.141 0.005 285.823` | `background` |
+| `--foreground` | `0.141 0.005 285.823` | `0.985 0 0` | `foreground` |
+| `--card` | `1 0 0` | `0.21 0.006 285.885` | `group_box` |
+| `--card-foreground` | `0.141 0.005 285.823` | `0.985 0 0` | `group_box_foreground` |
+| `--popover` | `1 0 0` | `0.21 0.006 285.885` | `popover` |
+| `--popover-foreground` | `0.141 0.005 285.823` | `0.985 0 0` | `popover_foreground` |
+| `--primary` | `0.21 0.006 285.885` | `0.92 0.004 286.32` | `primary` |
+| `--primary-foreground` | `0.985 0 0` | `0.21 0.006 285.885` | `primary_foreground` |
+| `--secondary` | `0.967 0.001 286.375` | `0.274 0.006 286.033` | `secondary` |
+| `--secondary-foreground` | `0.21 0.006 285.885` | `0.985 0 0` | `secondary_foreground` |
+| `--muted` | `0.967 0.001 286.375` | `0.274 0.006 286.033` | `muted` |
+| `--muted-foreground` | `0.552 0.016 285.938` | `0.705 0.015 286.067` | `muted_foreground` |
+| `--accent` | `0.967 0.001 286.375` | `0.274 0.006 286.033` | `accent` |
+| `--accent-foreground` | `0.21 0.006 285.885` | `0.985 0 0` | `accent_foreground` |
+| `--destructive` | `0.577 0.245 27.325` | `0.704 0.191 22.216` | `danger` |
+| `--border` | `0.92 0.004 286.32` | `1 0 0 / 10%` | `border` |
+| `--input` | `0.92 0.004 286.32` | `1 0 0 / 15%` | `input` |
+| `--ring` | `0.705 0.015 286.067` | `0.552 0.016 285.938` | `ring` |
+| `--chart-1` | `0.871 0.006 286.286` | `0.871 0.006 286.286` | `chart_1` |
+| `--chart-2` | `0.552 0.016 285.938` | `0.552 0.016 285.938` | `chart_2` |
+| `--chart-3` | `0.442 0.017 285.786` | `0.442 0.017 285.786` | `chart_3` |
+| `--chart-4` | `0.37 0.013 285.805` | `0.37 0.013 285.805` | `chart_4` |
+| `--chart-5` | `0.274 0.006 286.033` | `0.274 0.006 286.033` | `chart_5` |
+| `--sidebar` | `0.985 0 0` | `0.21 0.006 285.885` | `sidebar` |
+| `--sidebar-foreground` | `0.141 0.005 285.823` | `0.985 0 0` | `sidebar_foreground` |
+| `--sidebar-primary` | `0.21 0.006 285.885` | `0.488 0.243 264.376` | `sidebar_primary` |
+| `--sidebar-primary-foreground` | `0.985 0 0` | `0.985 0 0` | `sidebar_primary_foreground` |
+| `--sidebar-accent` | `0.967 0.001 286.375` | `0.274 0.006 286.033` | `sidebar_accent` |
+| `--sidebar-accent-foreground` | `0.21 0.006 285.885` | `0.985 0 0` | `sidebar_accent_foreground` |
+| `--sidebar-border` | `0.92 0.004 286.32` | `1 0 0 / 10%` | `sidebar_border` |
+| `--sidebar-ring` | `0.705 0.015 286.067` | `0.552 0.016 285.938` | `ring` |
 
-Raw hex belongs **only** inside theme definitions. This app's
-single definition point is `app/src/theme.rs`:
+- **Permukaan.** `background` untuk ruang kerja, `card` untuk kelompok konten, `popover` untuk permukaan mengambang. Selalu ambil foreground pasangannya. Pemisah biasa memakai `border`. Garis luar card dan menu pada resep Nova memakai `foreground` dengan alpha 10%.
+- **Navigasi.** Item sidebar aktif memakai `sidebar-accent`, `sidebar-accent-foreground` dan bobot 500. Pertahankan nilai biru `sidebar-primary` pada tema gelap khusus untuk peran tersebut. `sidebar-ring` sama dengan `ring` di kedua mode, sehingga GPUI dapat memakai field `ring`.
+- **Status produksi.** Tampilkan status seperti `Ready to print`, `Locked`, atau `Loading` dengan teks dan, bila membantu, ikon. Gunakan `secondary` atau `muted` untuk status biasa dan `destructive` untuk kegagalan atau keputusan merusak. Preset mendefinisikan satu token `destructive`. Resep tombol memakai warna tersebut sebagai teks di atas tint transparan. Pesan informasi, sukses, dan peringatan dapat memakai permukaan netral dengan ikon dan pesan spesifik.
+- **Grafik.** Urutan `chart-1` sampai `chart-5` identik di kedua tema. Pertahankan hubungan antara seri dan token. Sediakan label langsung, simbol, pola garis, atau tabel nilai agar seri gelap yang berdekatan tetap dapat dibedakan. Gunakan `foreground` untuk angka dan `muted-foreground` untuk keterangan sumbu.
+- **Materi cetak.** Tema mengatur bingkai canvas, penggaris, handle, pilihan, dan panel. Pertahankan warna sumber artwork, kode, geometri fisik, dan isi PDF saat tampilan beralih tema atau zoom.
 
-| Role | Light | Dark |
-| ---- | ----- | ---- |
-| background | `#ffffff` | `#18181b` |
-| foreground | `#18181b` | `#fafafa` |
-| primary | `#27272a` | `#e4e4e7` (text `#27272a`) |
-| secondary / muted / accent | `#f4f4f5` | `#27272a` |
-| muted_foreground | `#71717a` | `#a1a1aa` |
-| border / input | `#e4e4e7` | white 10% / 15% alpha |
-| ring | `#a1a1aa` | `#71717a` |
-| sidebar | `#fafafa` | `#27272a` |
-| danger | `#dc2626` | `#f87171` (hover `#fca5a5`) |
-| charts 1–5 | `#d4d4d8`, `#71717a`, `#52525b`, `#3f3f46`, `#27272a` (both themes) |
+## 3. Tipografi dan ikon
 
-Dark `sidebar_primary` is the Kit preset blue `#4f46e5` — kept
-faithful to the theme definition.
+Gunakan **Geist Variable** untuk isi, label, angka, dan judul. `fontHeading: inherit` menjadikan judul bagian dari keluarga yang sama. Pakai bobot 400 untuk bacaan dan 500 untuk label, tombol, judul komponen, serta item aktif. Untuk kode yang harus dibandingkan karakter demi karakter, gunakan stack monospace sistem, dengan Consolas sebagai pilihan Windows. Preset hanya memilih font sans. Gunakan angka tabular pada kolom jumlah, ukuran, dan nomor lembar.
 
-Badges carry short state/count information only; keep most neutral
-and reserve semantic variants for real success/warning/danger
-states.
+| Pemakaian | Ukuran pada basis 16 px | Tinggi baris | Bobot |
+| --- | --- | --- | --- |
+| Keterangan kecil, shortcut, badge | 0.75 rem / 12 px | 1 rem / 16 px | 400 atau 500 |
+| Data tabel, isi menu, tombol, isi form desktop | 0.875 rem / 14 px | 1.25 rem / 20 px | 400 atau 500 |
+| Judul card standar | 1 rem / 16 px | 1.375 rem / 22 px | 500 |
+| Judul dialog | 1 rem / 16 px | 1 rem / 16 px | 500 |
+| Judul bagian atau workspace | 1.125 atau 1.25 rem / 18 atau 20 px | 1.75 rem / 28 px | 500 atau 600 |
 
-## Typography & rem
+Ukuran judul workspace adalah pilihan komposisi desktop dari skala tipe. Gunakan satu judul utama per halaman. Ratakan angka pembanding ke kanan dan nama proyek ke kiri. Simpan kode sebagai teks agar nol di depan tetap terbaca. [Resep Card Nova](https://ui.shadcn.com/r/styles/base-nova/card.json) · [Resep Dialog Nova](https://ui.shadcn.com/r/styles/base-nova/dialog.json)
 
-Bundled variable fonts (`app/assets/fonts/`), registered at startup
-and picked by family name in `theme::Fonts`:
+Gunakan **Lucide** dari `gpui_kit::assets::IconName` melalui `Icon` atau slot ikon komponen. Ikon mengikuti warna teks dan ukuran varian kontrol. Sediakan nama aksesibel pada tombol ikon. Tooltip berguna untuk shortcut atau fungsi yang perlu dijelaskan. Sisakan kursor panah untuk perintah desktop, kursor teks untuk input, dan kursor resize atau grab untuk manipulasi langsung.
 
-- **Geist Variable** — interface text (the theme `font_family`).
-- **Geist Mono Variable** — codes, identifiers, paths, tabular figures.
-- **Bricolage Grotesque Variable** — display headings.
+## 4. Spasi, radius, dan elevasi
 
-Type scales fluidly with the base font size through `Root`'s
-`rem`: use relative helpers (`text_sm()`, `gap_3()`, `p_4()`,
-`h_8()`, `size_4()`) instead of raw `px(...)` for layout, type, and
-icons. Fixed pixels are reserved for physical boundaries (hairlines,
-window insets, bitmap geometry). Hierarchy stays near 12/14/16/18/20px
-at the default base; test zoom at several base sizes.
+Unit spasi Nova adalah **0.25 rem**. Pada basis 16 px, setengah unit bernilai 2 px. Nyatakan geometri produk dalam rem atau helper skala GPUI. Ukuran di bawah adalah nilai acuan 100%. Garis raster dan batas platform dapat membutuhkan penyesuaian ke piksel perangkat.
 
-## Spacing, radius, density
+| Hubungan | Contoh dari resep Nova |
+| --- | --- |
+| Bagian dalam satu kontrol | Ikon dan label tombol standar berjarak 0.375 rem. Padding horizontal tombol standar 0.625 rem. |
+| Label, deskripsi, dan field | Jarak antarbagian field 0.5 rem. Jarak antarfield dalam `FieldGroup` 1.25 rem. Pesan validasi menempati kelompok field yang sama. |
+| Menu | Padding permukaan 0.25 rem. Item biasa memakai padding horizontal 0.375 rem dan vertikal 0.25 rem. Sediakan lajur tersendiri bagi centang atau shortcut. |
+| Panel dan card | Padding dan jarak bagian card standar 1 rem, varian kecil 0.75 rem. Dialog standar menggunakan padding dan jarak kelompok 1 rem. Empty state memakai padding 1.5 rem. |
 
-Semantic spacing scale: 2, 4, 8, 12, 16, 24, 32px (`xxs`…`xxl` via
-`cx.theme().spacing_tokens()`). Inside-before-outside: a component's
-padding belongs to it; the gap between components belongs to the
-parent. Title→description gaps are smaller than section gaps;
-repeated rows share alignment spines (leading edges, baselines,
-fixed trailing-action lanes). No double padding, no decorative
-indentation.
+Radius dasar `--radius` adalah **0.625 rem**. Gunakan pengali dari CSS hasil preset. Tetapkan tier milik aplikasi agar perbedaannya dengan rumus radius bawaan GPUI 0.13 terjaga saat zoom.
 
-Radius tiers come from the theme (`radius` 10px, `radius_lg` 16px);
-pick the closest tier — pills (`radius_full()`) only for intentional
-circles/badges. Rounded parents do not clip descendants in GPUI:
-give inner surfaces their own radius or clip.
+| Tier | Pengali dasar | rem | Pada basis 16 px |
+| --- | ---: | ---: | ---: |
+| `sm` | 0.6 | 0.375 | 6 px |
+| `md` | 0.8 | 0.5 | 8 px |
+| `lg` | 1 | 0.625 | 10 px |
+| `xl` | 1.4 | 0.875 | 14 px |
+| `2xl` | 1.8 | 1.125 | 18 px |
+| `3xl` | 2.2 | 1.375 | 22 px |
+| `4xl` | 2.6 | 1.625 | 26 px |
 
-Density is medium by default; compact/small is for toolbars, menus,
-and data-dense screens. Change density for a whole context through
-component `Size` (`xsmall`/`small`/default/`large`), never by
-changing one control's height alone. Default control height is
-32px (`small`); table rows run 30–40px by density tier.
+Pakai `lg` untuk input, tombol standar, dan permukaan menu. Item menu dan tombol kecil menggunakan `md`. Card dan dialog menggunakan `xl`. Dalam kelompok tombol, ujung luar mengikuti siluet grup dan setiap sambungan mempunyai satu garis. Klip isi yang menyentuh sudut, sambil menyediakan ruang bagi cincin fokus.
 
-## Layout shell
+| Lapisan | Perlakuan visual Nova |
+| --- | --- |
+| Halaman, card | Halaman datar. Card memakai ring tipis `foreground/10`. Footer card dapat memakai `muted/50` dengan garis di atas. |
+| Menu dan popover | `popover`, ring `foreground/10`, `shadow-md`. Dua bayangan dengan offset Y / blur / spread sebesar `4 / 6 / −1` dan `2 / 4 / −2` px, hitam 10%. |
+| Dialog | `popover` dengan ring `foreground/10`. Backdrop hitam 10%. Blur latar 4 px bersifat opsional sesuai kemampuan renderer. |
+| Sheet | `popover`, pemisah pada tepi yang menempel ke workspace, `shadow-lg`. Dua bayangan dengan Y / blur / spread `10 / 15 / −3` dan `4 / 6 / −4` px, hitam 10%. |
+| Tooltip | `foreground` sebagai permukaan, `background` sebagai teks, radius `md`, tipe 12 px. |
 
-One stable shell for the whole app:
+Cocokkan elevasi menurut jenis permukaan. Simpan definisi shadow bersama token tema. [Menu Nova](https://ui.shadcn.com/r/styles/base-nova/dropdown-menu.json) · [Popover Nova](https://ui.shadcn.com/r/styles/base-nova/popover.json) · [Sheet Nova](https://ui.shadcn.com/r/styles/base-nova/sheet.json)
 
-- **Sidebar workspace:** persistent 288px navigation sidebar
-  (collapsible to a 48px icon rail) beside the work area; sidebar
-  content scrolls internally, footer stays pinned.
-- **Inset panel:** the work surface is an inset rounded panel
-  (`radius_lg`, hairline border) under a 48px header: panel toggle,
-  separator, breadcrumb.
-- **Region-owned scrolling:** each pane scrolls itself (`flex_1()` +
-  `min_w_0()`/`min_h_0()` so children can shrink); the window never
-  scrolls as a whole. Scrollbars sit on the scrolling region's edge.
-- **Window:** minimum 1024×680, opens centered at 1440×900.
-- **Custom title bar:** the Kit `TitleBar` at its default 34px,
-  gradient surface, and bottom hairline; a small KEMXTRI wordmark
-  (16px tall, tinted `foreground`) sits 12px from the start edge,
-  and the Kit window controls stay flush at the end. Hovering the
-  bar shows a pointer cursor. The bar owns dragging, double-click
-  maximize, and Windows snap-layout hit testing.
-- Narrowing behavior: preserve the primary task, give panes
-  documented minima, collapse secondary labels/inspectors, and move
-  low-frequency actions into menus — never hide an action without
-  another reachable path.
+## 5. Kontrol dan keadaan interaksi
 
-Elevation explains stacking, not importance: flat base surface,
-hairlines define regions, stronger shadows only for popovers,
-menus, and dialogs (the topmost decision layer).
+### Tombol
 
-## Components
+`default` pada **resep web** adalah tombol berisi `primary`. Dalam **hierarki desktop**, gunakan presentasi ini untuk keputusan utama yang jelas, seperti `Create project` atau `Generate PDF…`. Perintah toolbar yang membuka alat atau menambah entri dapat memakai outline atau ghost. Pilih ukuran dalam satu kelompok, lalu sesuaikan tinggi, teks, ikon, padding, dan radius bersama. [Resep Button Nova](https://ui.shadcn.com/r/styles/base-nova/button.json)
 
-Everything below ships in `gpui-component` 0.13 and is available
-through `gpui_kit::component::*`. Compose these before hand-rolling
-markup; wrap a pattern in an application component only when it
-carries domain language.
+| Ukuran Nova | Tinggi | Teks | Ikon pada tombol berlabel | Jarak ikon–label |
+| --- | ---: | ---: | ---: | ---: |
+| `xs` | 1.5 rem / 24 px | 0.75 rem | 0.75 rem | 0.25 rem |
+| `sm` | 1.75 rem / 28 px | 0.8 rem | 0.875 rem | 0.25 rem |
+| `default` | 2 rem / 32 px | 0.875 rem | 1 rem | 0.375 rem |
+| `lg` | 2.25 rem / 36 px | 0.875 rem | 1 rem | 0.375 rem |
 
-- **Actions:** `Button` (variants below), `Link` (external URLs only), `DropdownMenu`, `ContextMenu`, `MenuBar` (`native_menu`), `Toolbar`.
-- **Forms:** `Input` (+ `Textarea`, `NumberInput`, `OtpInput`, `SearchInput`), `Checkbox`, `RadioGroup`, `Switch`, `Select`, `Combobox`, `Slider`, `Rating`, `ColorPicker`, `DatePicker`/`Calendar`/`TimeField`, `Form` (`form` module), `Label`, `Tag`/`Badge`.
-- **Navigation:** `Sidebar`, `Tab`/`Tabs`, `Breadcrumb`, `Pagination`, `Tree`, `List`/`VirtualList`, `Dock`, `Resizable`, `Collapsible`, `Accordion`, `Stepper`.
-- **Overlays:** `Dialog`, `AlertDialog`, `Sheet`, `Popover`, `HoverCard`, `Tooltip`, `Command` (palette), `Notification`, `ContextMenu`.
-- **Data display:** `Table` (virtualized, sortable, resizable columns), `Chart` (`plot`, area/bar/line/pie/radar/candlestick/sankey), `Avatar`, `Badge`, `DescriptionList`, `GroupBox`, `Separator`, `Skeleton`, `Shimmer`, `Progress`, `Spinner`, `StatusBar`.
-- **Editing:** code editor (`input` with tree-sitter highlighting, diagnostics, completion), `Diff`, `Markdown`/rich text (`text`, `Message`, `MessageScroller`, `Bubble`, `Attachment`, `Marker`).
-- **Layout/misc:** `Scroll` (`Scrollable`), `SearchableList`, `GridLayout`, `TitleBar`, `WindowBorder` kit chrome, `Kbd` for shortcut hints, `Empty` for empty states, `LiveRegion` for announcements.
+Tombol ikon berbentuk persegi dengan sisi setinggi varian yang dipilih. Batasi `xs` pada utilitas padat. Ukuran native `.small()` atau `.medium()` perlu diukur terhadap target Nova pada basis rem yang sama.
 
-### Buttons
+| Varian | Diam | Hover atau terbuka |
+| --- | --- | --- |
+| Primary | `primary` / `primary-foreground` | Latar `primary/80` saat hover. |
+| Secondary | `secondary` / `secondary-foreground` | Hover mencampur 5% `foreground` ke `secondary` dalam OKLCH. Saat terbuka, pertahankan pasangan warna secondary. |
+| Outline | Terang memakai `background` dan `border`. Gelap memakai `input/30` dan garis `input`. | Terang memakai `muted`. Hover gelap memakai `input/50`. Saat terbuka, pertahankan penanda pada pemicu. |
+| Ghost | Permukaan transparan | `muted` ketika hover atau terbuka. Hover gelap memakai `muted/50`. |
+| Destruktif | Teks `destructive`, isi `destructive/10` pada terang dan `/20` pada gelap | Isi meningkat ke `/20` dan `/30`. Cantumkan objek dan konsekuensi dalam konfirmasi. |
+| Link | Teks `primary` dengan garis bawah saat hover | Gunakan untuk URL atau alamat email. Navigasi lokal memakai komponen navigasi atau Button. |
 
-Variants by meaning, not emphasis-by-default:
+### Fokus, validasi, dan umpan balik
 
-| Variant | Use |
-| ------- | --- |
-| `primary()` | The one default commitment in a decision area (the Enter action) |
-| default | Ordinary visible commands (Add, Open, Refresh) |
-| `outline()` | Action needing a clear boundary, less emphasis |
-| `ghost()` | Quiet toolbar/inline actions, navigation rows |
-| `danger()` | Destructive commitment |
+- **Fokus keyboard.** Pada Button, Input, dan Select, gunakan garis `ring` dengan cincin luar 3 px berwarna `ring/50` pada skala acuan. Item sidebar menggunakan cincin 2 px dari `sidebar-ring`. Pastikan klip, scroll, dan panel tetangga menyisakan ruang. Fokus, pilihan persisten, dan hover harus dapat dibedakan ketika bersamaan.
+- **Ditekan atau terbuka.** Resep tombol memberi perpindahan sesaat 1 px pada aktivasi biasa. Pemicu menu menunjukkan keadaan terbuka selama popup aktif. Sampaikan keadaan ini ke teknologi bantu.
+- **Disabled, readonly, dan sibuk.** Kontrol disabled memakai opacity 50% dan menolak aktivasi. Nilai readonly tetap dapat dibaca, difokuskan, atau disalin sesuai tugas. Selama ekspor, cegah pengiriman ganda dan gunakan Spinner atau Progress untuk pekerjaan yang sedang berlangsung. Tampilkan hasil beserta lokasi file ketika selesai.
+- **Invalid.** Gunakan garis `destructive` dan cincin `destructive/20` pada terang. Pada gelap gunakan garis `destructive/50` dan cincin `destructive/40`. Pertahankan isi, tautkan pesan ke field, dan arahkan fokus ke field bermasalah pertama. Contoh pesan untuk cetak ulang adalah `Enter a sheet number from 1 to 3.`
+- **Gerak.** Acuan Nova untuk dialog dan menu adalah 100 ms, transisi warna biasa 150 ms, dan gerak panel Sheet 200 ms. Hormati preferensi reduced motion Windows dengan perpindahan langsung. Munculkan indikator progres sesuai pekerjaan yang benar-benar berlangsung. [Input Nova](https://ui.shadcn.com/r/styles/base-nova/input.json) · [Select Nova](https://ui.shadcn.com/r/styles/base-nova/select.json)
 
-Sizes via `Sizable`: `xsmall`, `small` (32px, app default), default,
-`large`. Icon-only buttons always carry an accessible name and a
-tooltip when meaning is unclear. A lone or top-right action is
-**not** automatically primary.
+### Pola komponen
 
-### Menus instead of hover toolbars
+| Kebutuhan | Komposisi GPUI Kit dan perlakuan Nova |
+| --- | --- |
+| Masukan | `Form` dan `Field` dengan label terlihat. `Input` dan pemicu `Select` standar setinggi 2 rem, radius `lg`, garis `input`, placeholder `muted-foreground`. `Textarea` mulai dari tinggi 4 rem. Gunakan `NumberInput` untuk jumlah dan ukuran yang bisa dinaik-turunkan. |
+| Pilihan | `Checkbox` untuk pilihan independen. Simbol centang berisi `primary` dengan ikon `primary-foreground`. `RadioGroup` untuk satu pilihan terlihat, `Select` untuk daftar, `Combobox` untuk opsi yang perlu dicari, `Switch` untuk pengaturan yang langsung berlaku. Label memperluas area klik. |
+| Navigasi dan pilihan tampilan | `Sidebar` untuk destinasi, `Breadcrumb` untuk leluhur objek, `TabBar` / `Tab` untuk tampilan setara. Track tab Nova memakai `muted`, tinggi 2 rem dan inset 3 px. Tab aktif terang memakai `background`, tab aktif gelap `input/30` dengan garis `input`. |
+| Tabel dan daftar | `DataTable` + `TableState` untuk data yang dibandingkan lintas kolom. `List` atau daftar virtual untuk hasil pencarian. Tabel Nova memakai teks 0.875 rem, header 2.5 rem, padding sel 0.5 rem dan satu garis antarbaris. Hover memakai `muted/50`, pilihan persisten memakai `muted`. |
+| Ringkasan | `GroupBox` atau komposisi semantik card untuk satu kelompok bermakna. `Badge` untuk status singkat, teks 0.75 rem, tinggi 1.25 rem. Grafik menyertakan satuan, cakupan waktu, legenda, serta keadaan data kosong. |
+| Menu dan overlay | `DropdownMenu` atau `PopupMenu` untuk perintah, `Popover` untuk input kontekstual. Pilihan daftar memakai Select. `Dialog` untuk keputusan singkat, `AlertDialog` untuk tindakan berkonsekuensi, `Sheet` untuk formulir pendamping. Beri judul, pilih fokus awal yang aman, batasi fokus pada modal dan pulihkan saat ditutup. |
+| Umpan balik | `Empty` berisi nama objek yang belum ada dan aksi pertama. `Alert` untuk kondisi yang memerlukan perhatian. `Notification` untuk hasil asinkron, `Progress` bila kemajuan dapat diukur, `Skeleton` bila struktur sudah diketahui. Kegagalan baca data mendapat pesan dan tindakan pemulihan. |
 
-Primary/frequent actions stay visible as labeled buttons.
-Secondary region actions go behind a visible `DropdownMenu`
-trigger; object-scoped commands (rename, duplicate, remove) use
-`ContextMenu` — never as the only path, and never as a row of
-hover-only icon buttons. Menus own keyboard navigation, dismissal,
-separators, and focus restoration; don't rebuild them.
+Untuk membandingkan hasil render, buka resep keluarga komponen yang bersangkutan. Periksa padding baris dan permukaan tab aktif pada kedua tema. [Tabel Nova](https://ui.shadcn.com/r/styles/base-nova/table.json) · [Tabs Nova](https://ui.shadcn.com/r/styles/base-nova/tabs.json)
 
-### Tables & data-heavy views
+## 6. Komposisi alur KEMXTRI
 
-Use `Table` for consistent-field comparison, lists for scanning,
-trees for real hierarchy. Keep headers and row identity stable,
-align comparable values (tabular numerals), distinguish
-focus/hover/active/selection, preserve selection by domain identity
-across filtering/reordering, and virtualize large collections
-without changing keyboard semantics. Empty states explain the next
-action.
+1. **Projects.** Buka pekerjaan dari daftar proyek. Pada database kosong, tempatkan `New project…` dan `Import project…` dekat judul atau di empty state yang langsung terlihat. Setelah ada data, pertahankan lajur nama, jumlah, status, dan perintah baris. Tampilkan ringkasan produksi sesudah operator dapat menemukan proyeknya.
+2. **Project dan wristband.** Gunakan nama objek sebagai judul, dengan konteks acara atau material di bawahnya. Gunakan satu perintah tambah yang jelas. Pilihan baris, fokus keyboard, dan menu tindakan merujuk pada ID proyek atau gelang yang sama meski daftar diurutkan ulang.
+3. **Artwork dan data.** Tampilkan nama file, ukuran fisik, dan hasil pemeriksaan di dekat `Choose file…`. Sediakan tombol untuk setiap alur drop. Saat mengimpor tabel, tampilkan contoh baris, deteksi header, jumlah rekaman, dan dampak penggantian sebelum commit. Bedakan koleksi kosong dari file yang gagal dibaca.
+4. **Canvas.** Beri area terbesar kepada desain gelang. Letakkan pengaturan posisi dan ukuran dalam inspector yang dapat diperkecil. Sediakan input mm dan pilihan objek melalui keyboard sebagai padanan drag. Tunjukkan perubahan yang belum disimpan. Navigasi, termasuk Back, harus mempertahankan draf, menyimpan dengan umpan balik, atau memberi pilihan untuk menyimpan dan membuangnya.
+5. **Preview dan cetak ulang.** Pisahkan *langkah saat ini* dari *prasyarat terpenuhi*. Centang Artwork setelah ada artwork, Data setelah sumber dan baris tersedia, Canvas setelah layout yang diperlukan tersimpan. Tampilkan kekurangan di dekat aksi Generate. Ringkas jumlah baris dan lembar, nama file, dan cakupan keluaran. Untuk cetak ulang, tampilkan nomor lembar asli, rentang valid, serta hasil PDF satu lembar.
+6. **Keputusan destruktif.** Gunakan judul seperti `Delete “Festival Merdeka”?`. Sebutkan jumlah gelang dan riwayat cetak yang terdampak. Sajikan `Cancel` dan `Delete project`, sediakan hasil untuk operasi yang gagal atau hanya berhasil sebagian.
 
-## Interaction states & pointer
+Pertahankan title bar Windows, area drag, dan kontrol jendela. Sidebar Nova memiliki lebar nyaman 16 rem dan mode ikon 3 rem. Area kerja mengambil sisa ruang dengan `flex_1()`, `min_w_0()`, dan `min_h_0()` pada panel yang perlu menyusut. Saat ruang menyempit, ringkas sidebar atau inspector dan pindahkan perintah sekunder ke menu yang terlihat. Berikan scroll kepada tabel, formulir atau canvas yang membutuhkannya. Sejajarkan judul, toolbar, baris, dan empty state pada inset yang sama. [Sidebar Nova](https://ui.shadcn.com/r/styles/base-nova/sidebar.json) · [Layout desktop GPUI Kit](https://gpui-kit.com/docs/design-guides#layout-patterns)
 
-Every control designs for: rest, hover, pressed, open, focus-visible,
-selected/checked, disabled, loading, error. Selection shows on the
-item's own surface (fill/weight) — never a leading-edge bar. Button
-labels name the action **and** object (`Delete “Roadmap”?` +
-`Delete`); confirmation dialogs are one compact decision: title =
-decision, body = only new consequence/recovery info, actions =
-`Cancel` + result verb. Destructive irreversible work uses
-`AlertDialog`; reversible work prefers undo.
+Tulis copy UI dalam bahasa Inggris, sentence case, melalui `app/src/i18n_catalog.rs`. Gunakan verba untuk perintah, nomina untuk destinasi, serta elipsis tunggal `…` ketika pengguna masih harus memilih file, folder, atau mengisi dialog. `Create project` menyelesaikan formulir. `Import project…` membuka pemilih file. Beri pesan kesalahan yang menyebut masalah dan cara melanjutkan.
 
-Pointer: default arrow cursor for buttons/menus/tabs; pointing hand
-only for links to external resources. Internal navigation is a
-Button/tab/sidebar row — never link-styled text. Hover never
-reveals the only copy of an essential action. Keyboard: GPUI focus
-system + `Action`/`KeyBinding` for commands; focus returns to the
-trigger after overlays dismiss; Escape dismisses the topmost layer.
+## 7. Implementasi GPUI Kit 0.13
 
-## Icons & assets
+- **Tema.** Tempatkan konversi OKLCH, pasangan warna, font, radius, dan resep state di satu lapisan tema aplikasi. View meminta warna melalui `cx.theme()`. Gunakan `Theme::update(cx, …)` untuk menyinkronkan field warna, background token, dan GPUI Base. Bila beralih mode memakai `Theme::change`, lakukan pergantian mode dahulu, lalu terapkan snapshot mode tujuan. Perubahan mode dapat memuat ulang tema terdaftar.
+- **Skala.** Basis 16 px menghubungkan 1 rem dengan contoh ukuran di dokumen ini. Root memakai `Theme::font_size` sebagai ukuran rem jendela. Hitung ulang tier radius, ukuran kontrol dan geometri yang disimpan di cache saat rem berubah. `Theme::apply_semantic_tokens` hanya menyimpan sebagian skala. Simpan tier Nova yang dibutuhkan aplikasi bersama tema dan pakai ulang di seluruh layar.
+- **Perilaku kontrol.** Gunakan komponen dari `gpui_kit::component` dan mekanik GPUI Base untuk menggambar presentasi Nova. Tentukan satu pemilik perintah untuk klik, shortcut, dan menu. Pertahankan `Entity<InputState>`, state pilihan, serta fokus selama masa hidup view. Gunakan `ElementId` dari ID domain pada koleksi yang berubah.
+- **Keyboard.** Tab dan Shift+Tab mengikuti urutan kerja, Space memilih checkbox, panah menavigasi menu atau pilihan, dan Enter mengaktifkan aksi terfokus atau commit yang ditentukan. Escape menutup lapisan teratas dan mengembalikan fokus ke pemicunya. Jika objek sudah dihapus, fokus pindah ke baris terdekat atau judul daftar.
+- **Aset dan pekerjaan latar.** Daftarkan Geist dan aset Lucide secara lokal. Preview raster, pembacaan file, dan ekspor berjalan di luar render. Ketika hasil kembali, cocokkan ID gelang serta revisi permintaan sebelum memperbarui UI. [GPUI Kit Coding Guides](https://gpui-kit.com/docs/coding-guides)
 
-One icon family per product surface: the GPUI Kit asset catalog
-(`gpui-kit-assets`, Lucide), rendered through `Icon`/`IconName`.
-Enable the **full** catalog (`AllAssets`) — the default `Assets`
-bundle lacks glyphs and renders blanks. Custom assets are served
-by composing an `AssetSource` that delegates to `AllAssets` and
-adds app files by path (this app: `AppAssets` in `app/src/main.rs`,
-serving `brand/*` from `app/assets/brand/`).
+## 8. Kriteria penerimaan
 
-Raw `svg().path(...)` elements only paint when a text color is set
-— always apply `.text_color(...)`. Monochrome glyphs (brand mark,
-wordmark) render in the theme foreground with transparent
-backgrounds; multi-color artwork (the app-icon tile) goes through
-`img()` so its colors survive. The exe icon (`favicon.ico`) is
-embedded at build time by `app/build.rs`.
-
-## Language
-
-English only for now: the shell locks `Lang::En`, Settings has no
-language option, and all copy goes through keys in
-`app/src/i18n_catalog.rs` (the Indonesian table is dormant).
-Interface copy rules: sentence case; nouns for destinations, verbs
-for commands; shortest accurate wording; context carries context
-(no “Management”/“Settings” suffixes inside Settings); button
-labels are 1–2 words naming the result (`Save`, `Delete`,
-`Discard changes`); no trailing periods on labels/buttons;
-complete sentences in explanatory/error text end with a period.
-
-## Accessibility & testing
-
-Built on AccessKit: roles, names, states, and actions come from the
-interaction layer — name every control, keep focus visible, and
-never encode state by color alone. Verify with headless UI
-integration tests (`#[gpui_kit::test]`, test-support feature):
-real pointer/keyboard/focus/layout behavior without a display.
-Check alignment at representative window sizes and zoom levels;
-a one-pixel spine drift is a defect, fixed at its structural owner
-(shared token/inset), not with pixel patches.
-
-## Page rebuild state
-
-Pages are rebuilt one at a time from scratch on this system. The
-current shell carries its permanent window chrome — the Kit title
-bar — above an intentionally empty work area. Each step adds
-its own layout, state, handlers, and service wiring. Service-layer
-workflows in `crates/host` are unaffected and reused as pages
-return.
-
-## Do's and Don'ts
-
-Do:
-
-- Read colors, radii, and spacing from `cx.theme()` semantic roles.
-- Start from the task: primary work gets the space; chrome stays subordinate.
-- Use `Size` tiers and rem helpers so density and zoom scale together.
-- Keep one icon family; name icon-only buttons and tooltip the unclear ones.
-- Show selection, focus, loading, and errors as distinct, persistent states.
-
-Don't:
-
-- Don't embed raw hex/rgb/hsla outside theme definitions, or invent per-element radii/heights.
-- Don't hand-roll menus, popovers, tables, or scrolling that Kit components own.
-- Don't reveal essential actions only on hover, or style commands as links.
-- Don't nest cards in cards, double padding, or shadow every surface.
-- Don't encode meaning by color alone, or ship a screen verified in one theme only.
+| Uji agen | Bukti yang dicari |
+| --- | --- |
+| Terang → gelap → terang | Periksa background, card, popover, sidebar, seri grafik, garis input transparan dan cincin fokus di masing-masing mode. Artwork dan isi PDF mempertahankan warna serta ukuran fisiknya. |
+| Ukuran dan zoom | Uji 1024 × 680 serta 1440 × 900, lalu perbesar teks dan DPI Windows. Aksi buat atau impor tetap terjangkau, label panjang dapat dibaca, dialog berada dalam jendela, fokus terlihat. Ukur lajur tabel, inset dan tinggi kontrol dari hasil layout. |
+| Keyboard tanpa mouse | Dari tampilan awal, buat atau buka proyek, pilih gelang, masukkan data, buka menu, batalkan dialog, dan capai Preview. Periksa nama aksesibel, urutan fokus, pilihan saat ini, dan pemulihan fokus. |
+| Keadaan nyata | Uji database kosong, banyak baris, input tidak valid, file gagal dibaca, proses sibuk, pembatalan, dan data terkunci setelah cetak. Periksa bahwa centang, disabled, pesan, dan hasil cocok dengan model. |
+| Aksesibilitas | Teks biasa menargetkan kontras minimum 4.5∶1, teks besar dan penanda visual penting 3∶1 pada latarnya. Ukur hasil komposit yang benar-benar tergambar, sertakan teks atau bentuk untuk status, dan periksa reduced motion. [Kontras teks](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) · [Kontras nonteks](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) |
+| Regresi | Gunakan `#[gpui_kit::test]` pada view produksi untuk fokus, aksi, state, dan navigasi. Periksa hasil visual di jendela Windows dan uji satu cetak ulang terhadap lembar aslinya. Jalankan fmt, Clippy, dan tes workspace sesuai `AGENTS.md`. |

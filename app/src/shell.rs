@@ -1,12 +1,7 @@
 //! GPUI shell — window chrome and the three-part workspace layout.
 //!
-//! Top: 40px custom title bar (KEMXTRI wordmark, update/notifications/
-//! account actions, and native Windows caption controls). Middle: clean
-//! three-region workspace (`Sidebar | Page | Panel`) where Sidebar holds
-//! its hide button in the top-right corner, Panel holds its hide button
-//! in the top-left corner, and Page fills the remaining flat surface
-//! without a card wrapper (showing restore buttons in its top corners
-//! whenever Sidebar or Panel is hidden). Bottom: StatusBar with local workspace status and app version.
+//! The title bar holds appearance and window controls. The workspace contains
+//! section navigation, the current page, and a resizable form panel.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -18,15 +13,21 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::base::{Placement, TestSupportExt as _, TooltipOverlay, TooltipRequest};
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+
+mod deletion;
+mod records;
+use deletion::DeleteKind;
 use gpui_kit::component::button::{
     Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _,
 };
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::empty::{
-    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputGroup, InputState, Textarea, TextareaState,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, status_bar::StatusBar, tooltip::Tooltip,
@@ -165,37 +166,6 @@ impl SidebarSection {
             Self::History => CatalogIcon::Clock,
         }
     }
-
-    const NAVIGATION: [Self; 2] = [Self::CodeRegistry, Self::History];
-}
-
-/// Mode the workspace presents, chosen from the Sidebar header.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-enum WorkspaceMode {
-    #[default]
-    Team,
-    Console,
-    Studio,
-}
-
-impl WorkspaceMode {
-    fn label_key(self) -> &'static str {
-        match self {
-            Self::Team => "mode.team",
-            Self::Console => "mode.console",
-            Self::Studio => "mode.studio",
-        }
-    }
-
-    fn icon(self) -> CatalogIcon {
-        match self {
-            Self::Team => CatalogIcon::Users,
-            Self::Console => CatalogIcon::SquareTerminal,
-            Self::Studio => CatalogIcon::PanelsTopLeft,
-        }
-    }
-
-    const ALL: [Self; 3] = [Self::Team, Self::Console, Self::Studio];
 }
 
 /// Time range for the dashboard's material chart.
@@ -335,7 +305,6 @@ struct CanvasDrag {
 #[derive(Clone, PartialEq, Eq)]
 struct NavLocation {
     section: SidebarSection,
-    mode: WorkspaceMode,
     project: Option<String>,
     wristband: Option<String>,
     wizard_step: WizardStep,
@@ -423,6 +392,11 @@ enum DataCreateKind {
     Static,
 }
 
+struct CanvasDraft {
+    saved: Vec<ElementDto>,
+    elements: Vec<ElementDto>,
+}
+
 #[derive(Clone)]
 struct ProjectTableRow {
     id: String,
@@ -433,575 +407,73 @@ struct ProjectTableRow {
     status: ProjectTableStatus,
 }
 
-fn notifications_menu(
-    open: bool,
-    cx: &App,
-    overlay: &Entity<TooltipOverlay>,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let toggle_shell = shell.clone();
-    let trigger = icon_button(
-        cx,
-        overlay,
-        "window-notifications",
-        Icon::new(CatalogIcon::Bell).small(),
-        control_label("window.notifications"),
-        false,
-        px(0.),
-        None,
-        move |_, cx| {
-            toggle_shell.update(cx, |this, cx| this.toggle_notifications(cx));
-        },
-    );
-
-    div()
-        .relative()
-        .w(CONTROL_WIDTH)
-        .h(TITLE_BAR_H)
-        .flex_shrink_0()
-        .child(trigger)
-        .when(open, |this| {
-            this.child(
-                deferred(fade_in(notifications_panel(cx), "notifications-menu-fade"))
-                    .with_priority(2),
-            )
-        })
-}
-
-fn notifications_panel(cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let muted = cx.theme().muted_foreground;
-
-    div()
-        .id("notifications-menu")
-        .absolute()
-        .top(TITLE_BAR_H + NAV_BAR_H)
-        .right_0()
-        .w(px(320.))
-        .p_1()
-        .flex_col()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .px(px(8.))
-                .py(px(6.))
-                .text_sm()
-                .child(control_label("window.notifications")),
-        )
-        .child(Separator::horizontal().mx(px(4.)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(6.))
-                .px(px(16.))
-                .py(px(24.))
-                .text_center()
-                .child(Icon::new(CatalogIcon::BellOff).large().text_color(muted))
-                .child(
-                    div()
-                        .text_sm()
-                        .child(control_label("notifications.emptyTitle")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(control_label("notifications.emptyBody")),
-                ),
-        )
-}
-
-fn avatar_menu(
-    open: bool,
-    cx: &App,
-    overlay: &Entity<TooltipOverlay>,
-    shell: &Entity<Shell>,
-    theme: ThemeChoice,
-) -> impl IntoElement {
-    let toggle_shell = shell.clone();
-    let trigger = icon_button(
-        cx,
-        overlay,
-        "window-avatar",
-        Icon::new(CatalogIcon::CircleUserRound).small(),
-        control_label("window.account"),
-        false,
-        px(0.),
-        None,
-        move |_, cx| {
-            toggle_shell.update(cx, |this, cx| this.toggle_avatar_menu(cx));
-        },
-    );
-
-    div()
-        .relative()
-        .w(CONTROL_WIDTH)
-        .h(TITLE_BAR_H)
-        .flex_shrink_0()
-        .child(trigger)
-        .when(open, |this| {
-            this.child(
-                deferred(fade_in(avatar_panel(cx, shell, theme), "avatar-menu-fade"))
-                    .with_priority(2),
-            )
-        })
-}
-
-fn avatar_row(
-    id: &'static str,
-    icon: CatalogIcon,
-    label: SharedString,
-    cx: &App,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let hover = cx.theme().secondary_hover;
-    let fg = cx.theme().foreground;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(px(30.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_sm()
-        .hover(move |style| style.bg(hover))
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(Icon::new(icon).small().text_color(fg).cursor_pointer())
-        .child(div().cursor_pointer().child(label))
-}
-
-fn theme_group(shell: &Entity<Shell>, theme: ThemeChoice, _cx: &App) -> impl IntoElement {
+fn appearance_menu(shell: &Entity<Shell>, theme: ThemeChoice) -> impl IntoElement {
     let shell = shell.clone();
-    div().cursor_pointer().w_full().child(
-        ToggleGroup::new("theme-group")
-            .outline()
-            .single()
-            .segmented()
-            .small()
-            .h(px(30.))
-            .cursor_pointer()
-            .w_full()
-            .children(
-                [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, choice)| {
-                        Toggle::new(("theme-group", ix))
-                            .flex_1()
-                            .h(px(30.))
-                            .cursor_pointer()
-                            .when(ix == 0, |this| this.rounded_tl(px(6.)).rounded_bl(px(6.)))
-                            .when(ix == 2, |this| this.rounded_tr(px(6.)).rounded_br(px(6.)))
-                            .icon(Icon::new(theme_icon(choice)))
-                            .label(theme_label(choice))
-                            .checked(theme == choice)
-                    }),
-            )
-            .on_click(move |states, window, cx| {
-                if let Some(ix) = states.iter().position(|state| *state) {
-                    let choice = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark][ix];
-                    shell.update(cx, |this, cx| this.set_theme(choice, window, cx));
-                }
-            }),
-    )
-}
-
-fn avatar_panel(
-    cx: &App,
-    shell: &Entity<Shell>,
-    theme: ThemeChoice,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let account_shell = shell.clone();
-    let account = avatar_row(
-        "avatar-account",
-        CatalogIcon::CircleUserRound,
-        control_label("window.account"),
-        cx,
-        move |_, cx| account_shell.update(cx, |this, cx| this.dismiss_menus(cx)),
-    );
-    let help_shell = shell.clone();
-    let help = avatar_row(
-        "avatar-help",
-        CatalogIcon::CircleQuestionMark,
-        control_label("nav.help"),
-        cx,
-        move |_, cx| help_shell.update(cx, |this, cx| this.dismiss_menus(cx)),
-    );
-    let settings_shell = shell.clone();
-    let settings = avatar_row(
-        "avatar-settings",
-        CatalogIcon::Settings,
-        control_label("nav.settings"),
-        cx,
-        move |_, cx| settings_shell.update(cx, |this, cx| this.dismiss_menus(cx)),
-    );
-
-    div()
-        .id("avatar-menu")
-        .absolute()
-        .top(TITLE_BAR_H + NAV_BAR_H)
-        .right_0()
-        .w(px(228.))
-        .p_1()
-        .flex_col()
-        .gap(px(2.))
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(account)
-        .child(settings)
-        .child(help)
-        .child(
-            div()
-                .px(px(8.))
-                .pt(px(8.))
-                .pb(px(4.))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(control_label("settings.theme")),
-        )
-        .child(theme_group(shell, theme, cx))
-}
-
-fn sidebar_nav_item(section: SidebarSection, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let shell = shell.clone();
-    let label = control_label(section.title_key());
-    let id = match section {
-        SidebarSection::Projects => "sidebar-projects",
-        SidebarSection::CodeRegistry => "sidebar-code-registry",
-        SidebarSection::History => "sidebar-history",
-    };
-    let fg = cx.theme().foreground;
-    let muted = cx.theme().muted_foreground;
-    let hover_bg = cx.theme().secondary_hover;
-
-    div()
-        .id(id)
-        .role(gpui_kit::Role::Button)
-        .aria_label(label.clone())
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(32.))
-        .w_full()
-        .flex_shrink_0()
-        .px(px(8.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_sm()
-        .text_color(muted)
-        .hover(move |style| style.bg(hover_bg).text_color(fg))
-        .on_click(move |_, _, cx| {
-            shell.update(cx, |this, cx| this.open_section(section, cx));
+    Button::new("appearance-menu")
+        .ghost()
+        .small()
+        .icon(theme_icon(theme))
+        .accessibility_label(control_label("settings.theme"))
+        .tooltip(control_label("settings.theme"))
+        .dropdown_menu(move |mut menu, _, _| {
+            for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
+                let shell = shell.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(theme_label(choice))
+                        .checked(choice == theme)
+                        .on_click(move |_, window, cx| {
+                            shell.update(cx, |s, cx| s.set_theme(choice, window, cx))
+                        }),
+                );
+            }
+            menu
         })
-        .child(Icon::new(section.icon()).small().cursor_pointer())
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .cursor_pointer()
-                .child(label),
-        )
-}
-
-fn sidebar_mode_empty(body_key: &str, cx: &App) -> impl IntoElement {
-    let muted = cx.theme().muted_foreground;
-    div()
-        .px(px(8.))
-        .pt(px(8.))
-        .text_sm()
-        .text_color(muted)
-        .child(control_label(body_key))
-}
-
-fn sidebar_recent_item(
-    project: &ProjectDto,
-    last: bool,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let shell = shell.clone();
-    let id = project.id.clone();
-    let name: SharedString = project.name.clone().into();
-    let label = name.clone();
-    let muted = cx.theme().muted_foreground;
-    let hover = cx.theme().secondary_hover;
-    let fg = cx.theme().foreground;
-    let border = cx.theme().border;
-    let date: SharedString = i18n::day_month(project.updated_at_ms, Lang::En).into();
-
-    div()
-        .id(SharedString::from(format!("sidebar-recent-{}", project.id)))
-        .role(gpui_kit::Role::Button)
-        .aria_label(label.clone())
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(32.))
-        .w_full()
-        .flex_shrink_0()
-        .px(px(8.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_sm()
-        .text_color(muted)
-        .hover(move |style| style.bg(hover).text_color(fg))
-        .on_click(move |_, _, cx| {
-            shell.update(cx, |this, cx| {
-                this.open_recent_project(id.clone(), name.clone(), cx);
-            });
-        })
-        .child(
-            div()
-                .relative()
-                .w(px(14.))
-                .h_full()
-                .flex_shrink_0()
-                .when(!last, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left(px(7.))
-                            .top_0()
-                            .bottom_0()
-                            .w(px(1.))
-                            .bg(border),
-                    )
-                })
-                .when(last, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left(px(7.))
-                            .top_0()
-                            .h(px(16.))
-                            .w(px(1.))
-                            .bg(border),
-                    )
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(7.))
-                        .top(px(15.))
-                        .w(px(7.))
-                        .h(px(1.))
-                        .bg(border),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .cursor_pointer()
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(muted)
-                .child(date),
-        )
 }
 
 fn workspace_sidebar(
-    _section: SidebarSection,
-    mode: WorkspaceMode,
+    section: SidebarSection,
     projects: &[ProjectDto],
-    cx: &App,
+    _cx: &App,
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
-    let shell = shell.clone();
-    let muted = cx.theme().muted_foreground;
-    let mut recent: Vec<&ProjectDto> = projects.iter().collect();
+    let mut recent: Vec<_> = projects.iter().collect();
     recent.sort_by(|a, b| b.updated_at_ms.total_cmp(&a.updated_at_ms));
     recent.truncate(5);
-
-    div()
-        .id("app-sidebar")
+    let mut menu = SidebarMenu::new().children(
+        [
+            (SidebarSection::Projects, "sidebar-projects"),
+            (SidebarSection::CodeRegistry, "sidebar-code-registry"),
+            (SidebarSection::History, "sidebar-history"),
+        ]
+        .map(|(item, id)| {
+            let shell = shell.clone();
+            SidebarMenuItem::new(control_label(item.title_key()))
+                .id(id)
+                .icon(item.icon())
+                .active(item == section)
+                .on_click(move |_, _, cx| shell.update(cx, |s, cx| s.open_section(item, cx)))
+        }),
+    );
+    if !recent.is_empty() {
+        menu = menu.child(
+            SidebarMenuItem::new(control_label("sidebar.recent"))
+                .id("sidebar-recent")
+                .default_open(true)
+                .children(recent.into_iter().map(|project| {
+                    let id = project.id.clone();
+                    let shell = shell.clone();
+                    SidebarMenuItem::new(project.name.clone())
+                        .id(SharedString::from(format!("sidebar-recent-{id}")))
+                        .on_click(move |_, _, cx| {
+                            shell.update(cx, |s, cx| s.open_project(id.clone(), cx))
+                        })
+                })),
+        );
+    }
+    Sidebar::new("app-sidebar")
         .w(SIDE_PANE_WIDTH)
         .h_full()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .bg(cx.theme().background)
-        .border_r_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .id("sidebar-nav")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .p(px(8.))
-                .when(mode == WorkspaceMode::Studio, move |this| {
-                    this.child(sidebar_nav_item(SidebarSection::Projects, cx, &shell))
-                        .children(
-                            SidebarSection::NAVIGATION
-                                .into_iter()
-                                .map(|item| sidebar_nav_item(item, cx, &shell)),
-                        )
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .py(px(8.))
-                                .text_xs()
-                                .text_color(muted)
-                                .child(control_label("sidebar.recent")),
-                        )
-                        .children(recent.iter().copied().enumerate().map(|(ix, project)| {
-                            sidebar_recent_item(project, ix + 1 == recent.len(), cx, &shell)
-                        }))
-                })
-                .when(mode == WorkspaceMode::Team, |this| {
-                    this.child(sidebar_mode_empty("team.sidebar.empty", cx))
-                })
-                .when(mode == WorkspaceMode::Console, |this| {
-                    this.child(sidebar_mode_empty("console.sidebar.empty", cx))
-                }),
-        )
-}
-
-fn mode_option(
-    mode: WorkspaceMode,
-    selected: bool,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let shell = shell.clone();
-    let label = control_label(mode.label_key());
-    let id = match mode {
-        WorkspaceMode::Team => "mode-team",
-        WorkspaceMode::Console => "mode-console",
-        WorkspaceMode::Studio => "mode-studio",
-    };
-    let hover = cx.theme().secondary_hover;
-    let selected_bg = cx.theme().secondary_active;
-    let fg = cx.theme().foreground;
-    let muted = cx.theme().muted_foreground;
-
-    div()
-        .id(id)
-        .role(gpui_kit::Role::Button)
-        .aria_label(label.clone())
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(px(30.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_sm()
-        .text_color(if selected { fg } else { muted })
-        .when(selected, move |this| this.bg(selected_bg))
-        .hover(move |style| style.bg(hover).text_color(fg))
-        .on_click(move |_, _, cx| {
-            shell.update(cx, |this, cx| this.set_mode(mode, cx));
-        })
-        .child(div().flex_1().cursor_pointer().child(label))
-        .when(selected, |this| {
-            this.child(Icon::new(CatalogIcon::Check).xsmall().cursor_pointer())
-        })
-}
-
-fn mode_menu(
-    mode: WorkspaceMode,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id("mode-menu")
-        .occlude()
-        .absolute()
-        .top(TITLE_BAR_H + NAV_BAR_H)
-        .left_0()
-        .w(px(200.))
-        .p_1()
-        .flex_col()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(
-            WorkspaceMode::ALL
-                .into_iter()
-                .map(|item| mode_option(item, mode == item, cx, shell)),
-        )
-}
-
-fn mode_select(
-    mode: WorkspaceMode,
-    open: bool,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let toggle_shell = shell.clone();
-    let fg = cx.theme().foreground;
-    let badge_bg = cx.theme().secondary;
-    let hover_bg = cx.theme().secondary_hover;
-    let active_bg = cx.theme().secondary_active;
-    let label = control_label(mode.label_key());
-    let aria_label: SharedString = format!("{}: {}", control_label("mode.label"), label).into();
-
-    div()
-        .relative()
-        .flex()
-        .items_center()
-        .h(TITLE_BAR_H)
-        .flex_shrink_0()
-        .child(
-            div()
-                .id("mode-select")
-                .role(gpui_kit::Role::Button)
-                .aria_label(aria_label)
-                .flex()
-                .items_center()
-                .h(px(18.))
-                .px(px(8.))
-                .rounded(px(999.))
-                .cursor_pointer()
-                .text_xs()
-                .text_color(fg)
-                .bg(if open { active_bg } else { badge_bg })
-                .when(!open, move |this| {
-                    this.hover(move |style| style.bg(hover_bg))
-                })
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, _, cx| {
-                    toggle_shell.update(cx, |this, cx| this.toggle_mode_menu(cx));
-                })
-                .child(div().cursor_pointer().child(label)),
-        )
-        .when(open, |this| {
-            this.child(
-                deferred(fade_in(mode_menu(mode, cx, shell), "mode-menu-fade")).with_priority(2),
-            )
-        })
+        .child(menu)
 }
 
 fn section_header(
@@ -1690,16 +1162,10 @@ fn projects_table_toolbar(
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
     let selected = view.selected.len();
-    let confirm_delete = view.confirm_delete;
-    let add_shell = shell.clone();
     let delete_shell = shell.clone();
     let columns_shell = shell.clone();
 
-    let delete_label = control_label(if confirm_delete {
-        "projects.table.confirmDelete"
-    } else {
-        "projects.table.delete"
-    });
+    let delete_label = control_label("projects.table.delete");
     let delete = Button::new("projects-delete")
         .small()
         .h(px(28.))
@@ -1707,22 +1173,12 @@ fn projects_table_toolbar(
         .cursor_pointer()
         .icon(CatalogIcon::Trash)
         .label(delete_label)
-        .when(confirm_delete, |this| this.danger())
-        .when(!confirm_delete, |this| this.danger().outline())
-        .on_click(move |_, _, cx| {
-            delete_shell.update(cx, |this, cx| this.delete_selected(cx));
-        });
-
-    let add = Button::new("projects-add")
-        .primary()
-        .small()
-        .h(px(28.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .icon(CatalogIcon::Plus)
-        .label(control_label("projects.table.newProject"))
+        .danger()
+        .outline()
         .on_click(move |_, window, cx| {
-            add_shell.update(cx, |this, cx| this.open_new_project_form(window, cx));
+            delete_shell.update(cx, |s, cx| {
+                s.request_delete(DeleteKind::Projects, None, window, cx)
+            });
         });
 
     let customize = div()
@@ -1769,17 +1225,7 @@ fn projects_table_toolbar(
         .items_center()
         .gap(px(8.))
         .child(customize)
-        .when(selected > 0, move |this| this.child(delete))
-        .child({
-            let shell = shell.clone();
-            Button::new("project-import")
-                .small()
-                .outline()
-                .label(control_label("projectFile.import"))
-                .disabled(view.transfer.pending())
-                .on_click(move |_, _, cx| shell.update(cx, Shell::choose_project_import))
-        })
-        .child(add);
+        .when(selected > 0, move |this| this.child(delete));
 
     div().w_full().pb(px(16.)).child(section_header(
         control_label("projects.table.title"),
@@ -1808,7 +1254,6 @@ fn projects_table_header(
         .bg(cx.theme().secondary)
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().w(px(16.)).flex_shrink_0())
         .child(
             div()
                 .id("projects-select-page")
@@ -1868,14 +1313,9 @@ fn projects_table_row(
     let hover = cx.theme().secondary_hover;
     let selected_bg = cx.theme().secondary_active;
     let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
     let selected = table.selected.contains(&row.id);
-    let action_open = table.action_menu == Some(row.id.as_str());
     let row_id = row.id.clone();
-    let menu_id = row.id.clone();
-    let menu_row_id = row.id.clone();
     let toggle_shell = shell.clone();
-    let menu_shell = shell.clone();
     let open_shell = shell.clone();
     let open_id = row.id.clone();
 
@@ -1889,18 +1329,6 @@ fn projects_table_row(
         .when(selected, move |this| this.bg(selected_bg))
         .hover(move |style| style.bg(hover))
         .when(!last, move |this| this.border_b_1().border_color(border))
-        .child(
-            div()
-                .w(px(16.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .child(
-                    Icon::new(CatalogIcon::GripVertical)
-                        .xsmall()
-                        .text_color(muted),
-                ),
-        )
         .child(
             Checkbox::new(SharedString::from(format!("projects-row-check-{}", row.id)))
                 .small()
@@ -1968,117 +1396,12 @@ fn projects_table_row(
                     .child(project_status_badge(row.status, cx)),
             )
         })
-        .child(
-            div()
-                .relative()
-                .w(px(32.))
-                .flex_shrink_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("projects-row-menu-{}", row.id)))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("projects.table.rowActions"))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(muted)
-                        .hover(move |style| style.bg(hover).text_color(fg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            menu_shell.update(cx, |this, cx| {
-                                this.toggle_table_action_menu(menu_id.clone(), cx);
-                            });
-                        })
-                        .child(
-                            Icon::new(CatalogIcon::EllipsisVertical)
-                                .xsmall()
-                                .cursor_pointer(),
-                        ),
-                )
-                .when(action_open, |this| {
-                    this.child(
-                        deferred(fade_in(
-                            projects_row_menu(menu_row_id.clone(), cx, shell),
-                            "row-menu-fade",
-                        ))
-                        .with_priority(2),
-                    )
-                }),
-        )
-}
-
-fn projects_row_menu(
-    project_id: String,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let hover = cx.theme().secondary_hover;
-    let danger = cx.theme().danger;
-    let muted = cx.theme().muted_foreground;
-    let border = cx.theme().border;
-    let arm_shell = shell.clone();
-    let soon = control_label("projects.table.soon");
-
-    let unavailable = |icon: CatalogIcon, label: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .text_sm()
-            .text_color(muted)
-            .child(Icon::new(icon).xsmall())
-            .child(div().flex_1().child(control_label(label)))
-            .child(div().text_xs().text_color(muted).child(soon.clone()))
-    };
-
-    div()
-        .id("projects-row-menu")
-        .occlude()
-        .absolute()
-        .top(px(34.))
-        .right_0()
-        .w(px(190.))
-        .p_1()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(unavailable(CatalogIcon::Pencil, "projects.table.edit"))
-        .child(unavailable(CatalogIcon::Archive, "projects.table.archive"))
-        .child(Separator::horizontal().my(px(4.)))
-        .child(
-            div()
-                .id("projects-row-delete")
-                .role(gpui_kit::Role::Button)
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(30.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_sm()
-                .text_color(danger)
-                .hover(move |style| style.bg(hover))
-                .on_click(move |_, _, cx| {
-                    arm_shell.update(cx, |this, cx| {
-                        this.arm_project_delete(project_id.clone(), cx);
-                    });
-                })
-                .child(Icon::new(CatalogIcon::Trash).xsmall().cursor_pointer())
-                .child(control_label("projects.table.delete")),
-        )
+        .child(deletion::row_delete(
+            DeleteKind::Projects,
+            &row.id,
+            &row.name,
+            shell,
+        ))
 }
 
 fn projects_table_footer(
@@ -2132,35 +1455,9 @@ fn projects_table_footer(
                 .gap(px(12.))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(control_label("table.rowsPerPage")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.))
-                                .h(px(28.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(border)
-                                .text_xs()
-                                .text_color(cx.theme().foreground)
-                                .child("10")
-                                .child(
-                                    Icon::new(CatalogIcon::ChevronDown)
-                                        .xsmall()
-                                        .text_color(muted),
-                                ),
-                        ),
+                        .text_xs()
+                        .text_color(muted)
+                        .child(control_label_n("table.fixedPageSize", 10)),
                 )
                 .child(div().text_xs().text_color(muted).child(page_label))
                 .child(
@@ -2325,8 +1622,6 @@ struct ProjectsTableView<'a> {
     wristbands: &'a [WristbandDto],
     page: usize,
     selected: &'a HashSet<String>,
-    confirm_delete: bool,
-    action_menu: Option<&'a str>,
     columns_open: bool,
     show_organizer: bool,
     show_material: bool,
@@ -2376,37 +1671,53 @@ fn projects_table_card(
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .child(projects_table_header(
-                            all_selected,
-                            &visible_ids,
-                            show,
-                            cx,
-                            shell,
-                        ))
-                        .when(total_rows == 0, |this| {
-                            this.child(
+                .when(total_rows == 0, |p| {
+                    p.child(
+                        div()
+                            .h(px(100.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(control_label("projects.table.emptyState")),
+                    )
+                })
+                .when(total_rows > 0, |p| {
+                    p.child(
+                        div()
+                            .id("projects-table-scroll")
+                            .overflow_x_scroll()
+                            .w_full()
+                            .child(
                                 div()
-                                    .h(px(120.))
+                                    .min_w(px(620.))
+                                    .w_full()
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(control_label("projects.table.emptyState")),
-                            )
-                        })
-                        .children(visible.iter().enumerate().map(|(ix, row)| {
-                            projects_table_row(row, view, ix + 1 == visible.len(), show, cx, shell)
-                        })),
-                )
-                .child(projects_table_footer(
-                    selected, total_rows, page, pages, cx, shell,
-                )),
+                                    .flex_col()
+                                    .child(projects_table_header(
+                                        all_selected,
+                                        &visible_ids,
+                                        show,
+                                        cx,
+                                        shell,
+                                    ))
+                                    .children(visible.iter().enumerate().map(|(ix, row)| {
+                                        projects_table_row(
+                                            row,
+                                            view,
+                                            ix + 1 == visible.len(),
+                                            show,
+                                            cx,
+                                            shell,
+                                        )
+                                    })),
+                            ),
+                    )
+                    .child(projects_table_footer(
+                        selected, total_rows, page, pages, cx, shell,
+                    ))
+                }),
         )
 }
 
@@ -2544,6 +1855,33 @@ fn projects_page(
             note: control_label("projects.card.sheetsNote"),
         },
     ];
+    let add_shell = shell.clone();
+    let add = Button::new("projects-add")
+        .when_some(
+            view.page_focus.filter(|f| f.id == "projects-add"),
+            |b, f| b.track_focus(&f.handle),
+        )
+        .primary()
+        .small()
+        .h(px(28.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .icon(CatalogIcon::Plus)
+        .label(control_label("projects.table.newProject"))
+        .on_click(move |_, window, cx| {
+            add_shell.update(cx, |this, cx| this.open_new_project_form(window, cx));
+        });
+
+    let commands = div().flex().flex_wrap().gap(px(8.)).child(add).child({
+        let shell = shell.clone();
+        Button::new("project-import")
+            .small()
+            .h(px(28.))
+            .outline()
+            .label(control_label("projectFile.import"))
+            .disabled(view.project_transfer.pending())
+            .on_click(move |_, _, cx| shell.update(cx, Shell::choose_project_import))
+    });
     let table = ProjectsTableView {
         page_focus: view.page_focus,
         transfer: view.project_transfer,
@@ -2551,8 +1889,6 @@ fn projects_page(
         wristbands: view.wristbands,
         page: view.table_page,
         selected: view.table_selected,
-        confirm_delete: view.table_confirm_delete,
-        action_menu: view.table_action_menu,
         columns_open: view.table_columns_open,
         show_organizer: view.show_organizer,
         show_material: view.show_material,
@@ -2592,23 +1928,39 @@ fn projects_page(
                                 .child(control_label("projects.description")),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(16.))
-                        .w_full()
-                        .children(cards.iter().map(|card| metric_card(card, cx))),
-                )
-                .child(projects_chart_card(
-                    view.dashboard,
-                    view.range,
-                    &series,
-                    &days,
-                    max,
-                    cx,
-                    shell,
-                ))
-                .child(projects_table_card(&table, cx, shell)),
+                .child(commands)
+                .when_some(view.delete_error, |p, error| {
+                    p.child(
+                        div()
+                            .id("delete-error")
+                            .test_support()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(error.to_owned()),
+                    )
+                })
+                .child(projects_table_card(&table, cx, shell))
+                .when(
+                    !view.projects.is_empty() && !view.compact_projects,
+                    |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .gap(px(16.))
+                                .w_full()
+                                .children(cards.iter().map(|card| metric_card(card, cx))),
+                        )
+                        .child(projects_chart_card(
+                            view.dashboard,
+                            view.range,
+                            &series,
+                            &days,
+                            max,
+                            cx,
+                            shell,
+                        ))
+                    },
+                ),
         )
 }
 
@@ -2617,8 +1969,6 @@ struct DetailTableView<'a> {
     items: Vec<&'a WristbandDto>,
     page: usize,
     selected: &'a HashSet<String>,
-    confirm_delete: bool,
-    action_menu: Option<&'a str>,
     columns_open: bool,
     show_description: bool,
     show_category: bool,
@@ -2744,16 +2094,11 @@ fn detail_table_toolbar(
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
     let selected = view.selected.len();
-    let confirm_delete = view.confirm_delete;
     let add_shell = shell.clone();
     let delete_shell = shell.clone();
     let columns_shell = shell.clone();
 
-    let delete_label = control_label(if confirm_delete {
-        "projects.table.confirmDelete"
-    } else {
-        "projects.table.delete"
-    });
+    let delete_label = control_label("projects.table.delete");
     let delete = Button::new("detail-delete")
         .small()
         .h(px(28.))
@@ -2761,13 +2106,19 @@ fn detail_table_toolbar(
         .cursor_pointer()
         .icon(CatalogIcon::Trash)
         .label(delete_label)
-        .when(confirm_delete, |this| this.danger())
-        .when(!confirm_delete, |this| this.danger().outline())
-        .on_click(move |_, _, cx| {
-            delete_shell.update(cx, |this, cx| this.delete_detail_selected(cx));
+        .danger()
+        .outline()
+        .on_click(move |_, window, cx| {
+            delete_shell.update(cx, |s, cx| {
+                s.request_delete(DeleteKind::Wristbands, None, window, cx)
+            });
         });
 
     let add = Button::new("detail-add-wristband")
+        .when_some(
+            view.page_focus.filter(|f| f.id == "detail-add-wristband"),
+            |b, f| b.track_focus(&f.handle),
+        )
         .primary()
         .small()
         .h(px(28.))
@@ -2854,7 +2205,6 @@ fn detail_table_header(
         .bg(cx.theme().secondary)
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().w(px(16.)).flex_shrink_0())
         .child(
             div()
                 .id("detail-select-page")
@@ -2923,14 +2273,10 @@ fn detail_table_row(
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
     let toggle_shell = shell.clone();
-    let menu_shell = shell.clone();
     let open_shell = shell.clone();
     let selected = table.selected.contains(&item.id);
-    let action_open = table.action_menu == Some(item.id.as_str());
     let open_id = item.id.clone();
     let row_id = item.id.clone();
-    let menu_id = item.id.clone();
-    let menu_row_id = item.id.clone();
 
     div()
         .id(SharedString::from(format!("detail-row-{}", item.id)))
@@ -2942,18 +2288,6 @@ fn detail_table_row(
         .when(selected, move |this| this.bg(selected_bg))
         .hover(move |style| style.bg(hover))
         .when(!last, move |this| this.border_b_1().border_color(border))
-        .child(
-            div()
-                .w(px(16.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .child(
-                    Icon::new(CatalogIcon::GripVertical)
-                        .xsmall()
-                        .text_color(muted),
-                ),
-        )
         .child(
             Checkbox::new(SharedString::from(format!("detail-row-check-{}", item.id)))
                 .small()
@@ -3041,118 +2375,12 @@ fn detail_table_row(
                     .child(wristband_status_badge(item.status, cx)),
             )
         })
-        .child(
-            div()
-                .relative()
-                .w(px(32.))
-                .flex_shrink_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("detail-row-menu-{}", item.id)))
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(control_label("projects.table.rowActions"))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(muted)
-                        .hover(move |style| style.bg(hover).text_color(fg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            menu_shell.update(cx, |this, cx| {
-                                this.toggle_detail_action_menu(menu_id.clone(), cx);
-                            });
-                        })
-                        .child(
-                            Icon::new(CatalogIcon::EllipsisVertical)
-                                .xsmall()
-                                .cursor_pointer(),
-                        ),
-                )
-                .when(action_open, |this| {
-                    this.child(
-                        deferred(fade_in(
-                            detail_row_menu(menu_row_id.clone(), cx, shell),
-                            "detail-row-menu-fade",
-                        ))
-                        .with_priority(2),
-                    )
-                }),
-        )
-}
-
-fn detail_row_menu(
-    wristband_id: String,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let hover = cx.theme().secondary_hover;
-    let danger = cx.theme().danger;
-    let muted = cx.theme().muted_foreground;
-    let border = cx.theme().border;
-    let arm_shell = shell.clone();
-    let soon = control_label("projects.table.soon");
-
-    let unavailable = |icon: CatalogIcon, label: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .text_sm()
-            .text_color(muted)
-            .child(Icon::new(icon).xsmall())
-            .child(div().flex_1().child(control_label(label)))
-            .child(div().text_xs().text_color(muted).child(soon.clone()))
-    };
-
-    div()
-        .id("detail-row-menu")
-        .occlude()
-        .absolute()
-        .top(px(34.))
-        .right_0()
-        .w(px(190.))
-        .p_1()
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .border_1()
-        .border_color(border)
-        .rounded(cx.theme().radius)
-        .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(unavailable(CatalogIcon::Pencil, "projects.table.edit"))
-        .child(unavailable(CatalogIcon::Archive, "projects.table.archive"))
-        .child(Separator::horizontal().my(px(4.)))
-        .child(
-            div()
-                .id("detail-row-delete")
-                .role(gpui_kit::Role::Button)
-                .aria_label(control_label("projects.table.delete"))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(30.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_sm()
-                .text_color(danger)
-                .hover(move |style| style.bg(hover))
-                .on_click(move |_, _, cx| {
-                    arm_shell.update(cx, |this, cx| {
-                        this.arm_detail_delete(wristband_id.clone(), cx)
-                    });
-                })
-                .child(Icon::new(CatalogIcon::Trash).xsmall().cursor_pointer())
-                .child(control_label("projects.table.delete")),
-        )
+        .child(deletion::row_delete(
+            DeleteKind::Wristbands,
+            &item.id,
+            &item.name,
+            shell,
+        ))
 }
 
 fn detail_table_footer(
@@ -3206,35 +2434,9 @@ fn detail_table_footer(
                 .gap(px(12.))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(control_label("table.rowsPerPage")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.))
-                                .h(px(28.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(border)
-                                .text_xs()
-                                .text_color(cx.theme().foreground)
-                                .child("10")
-                                .child(
-                                    Icon::new(CatalogIcon::ChevronDown)
-                                        .xsmall()
-                                        .text_color(muted),
-                                ),
-                        ),
+                        .text_xs()
+                        .text_color(muted)
+                        .child(control_label_n("table.fixedPageSize", 10)),
                 )
                 .child(div().text_xs().text_color(muted).child(page_label))
                 .child(
@@ -3391,8 +2593,6 @@ fn project_detail_page(
         items: items.clone(),
         page: view.detail_page,
         selected: view.detail_selected,
-        confirm_delete: view.detail_confirm_delete,
-        action_menu: view.detail_action_menu,
         columns_open: view.detail_columns_open,
         show_description: view.detail_show_description,
         show_category: view.detail_show_category,
@@ -3488,6 +2688,16 @@ fn project_detail_page(
                     !matches!(view.project_transfer, ProjectTransfer::Idle),
                     |this| this.child(project_transfer_feedback(view.project_transfer, cx, shell)),
                 )
+                .when_some(view.delete_error, |p, error| {
+                    p.child(
+                        div()
+                            .id("delete-error")
+                            .test_support()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(error.to_owned()),
+                    )
+                })
                 .child(detail_table_card(&dview, cx, shell)),
         )
 }
@@ -5356,7 +4566,6 @@ fn wristband_data_section(view: &PageView, cx: &App, shell: &Entity<Shell>) -> i
     let border = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
-    let background = cx.theme().background;
     let choose_shell = shell.clone();
     let create_open_shell = shell.clone();
     let drop_shell = shell.clone();
@@ -5369,32 +4578,38 @@ fn wristband_data_section(view: &PageView, cx: &App, shell: &Entity<Shell>) -> i
     let locked = view.detail_data.map(|data| data.locked).unwrap_or(false);
     let has_data = view.detail_data.and_then(|data| data.source).is_some();
 
-    let control = |input: &Entity<InputState>| {
-        Input::new(input)
-            .small()
-            .appearance(false)
-            .bordered(false)
-            .focus_bordered(false)
-    };
     let field = |label: SharedString, input: &Entity<InputState>| {
+        let error = view.generator_error.filter(|key| match *key {
+            "error.data.hexLength" => input == view.data_length_input,
+            "error.data.digits" => input == view.data_digits_input,
+            "error.data.firstNumber" => input == view.data_start_input,
+            "projects.panel.nameRequired" => input == view.data_column_name_input,
+            _ => false,
+        });
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .w_full()
-            .child(div().text_xs().text_color(muted).child(label))
+            .child(div().text_xs().text_color(muted).child(label.clone()))
             .child(
-                div()
-                    .w_full()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(background)
-                    .child(control(input)),
+                InputGroup::new(ElementId::View(input.entity_id()))
+                    .small()
+                    .invalid(error.is_some())
+                    .input(Input::new(input).aria_label(label)),
             )
+            .when_some(error, |field, key| {
+                field.child(
+                    div()
+                        .id("generator-field-error")
+                        .test_support()
+                        .role(gpui_kit::Role::Alert)
+                        .aria_label(control_label(key))
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(control_label(key)),
+                )
+            })
     };
 
     let header_actions = if locked {
@@ -5718,9 +4933,9 @@ fn wristband_data_section(view: &PageView, cx: &App, shell: &Entity<Shell>) -> i
                             .rounded(px(6.))
                             .cursor_pointer()
                             .label(control_label("common.create"))
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 create_shell.update(cx, |this, cx| {
-                                    this.create_data_from_form(cx);
+                                    this.create_data_from_form(window, cx);
                                 });
                             }),
                     ),
@@ -6044,17 +5259,21 @@ fn wristband_detail_page(
             );
         }
         let is_current = view.wizard_step == step;
-        let is_done = ix < view.wizard_step.index();
+        let is_done = !is_current
+            && match step {
+                WizardStep::Artwork => view.detail_artwork.is_some(),
+                WizardStep::Data => view
+                    .detail_data
+                    .is_some_and(|d| d.source.is_some() && d.row_count > 0),
+                WizardStep::Canvas => view.has_saved_layout && !view.canvas_dirty,
+                WizardStep::Preview => false,
+            };
         let step_shell = stepper_shell.clone();
         stepper_items.push(
-            div()
-                .id(("wizard-step", ix))
-                .test_support()
-                .role(gpui_kit::Role::Button)
-                .aria_label(control_label(step.label_key()))
-                .flex()
-                .items_center()
-                .gap(px(8.))
+            Button::new(("wizard-step", ix))
+                .ghost()
+                .small()
+                .accessibility_label(control_label(step.label_key()))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     step_shell.update(cx, |this, cx| this.set_wizard_step(step, cx));
@@ -6078,7 +5297,11 @@ fn wristband_detail_page(
                             this.border_1().border_color(border).text_color(muted)
                         })
                         .child(if is_done {
-                            Icon::new(CatalogIcon::Check).xsmall().into_any_element()
+                            div()
+                                .id(("step-complete", ix))
+                                .test_support()
+                                .child(Icon::new(CatalogIcon::Check).xsmall())
+                                .into_any_element()
                         } else {
                             div()
                                 .text_sm()
@@ -6252,48 +5475,19 @@ fn wristband_detail_page(
         )
 }
 
-fn page_placeholder(
-    icon: CatalogIcon,
-    title: SharedString,
-    description: SharedString,
-    _cx: &App,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id("page-placeholder")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .p(px(24.))
-        .child(
-            Empty::new().header(
-                EmptyHeader::new()
-                    .media(
-                        EmptyMedia::new()
-                            .with_variant(EmptyMediaVariant::Icon)
-                            .child(Icon::new(icon).size(px(28.))),
-                    )
-                    .title(EmptyTitle::new().child(title))
-                    .description(EmptyDescription::new().child(description)),
-            ),
-        )
-}
-
 struct PageView<'a> {
+    records: &'a Entity<records::Records>,
+    compact_projects: bool,
+    delete_error: Option<&'a str>,
     page_focus: Option<&'a PageFocus>,
     project_transfer: &'a ProjectTransfer,
     section: SidebarSection,
-    mode: WorkspaceMode,
     dashboard: Option<&'a DashboardOverview>,
     projects: &'a [ProjectDto],
     range: ChartRange,
     wristbands: &'a [WristbandDto],
     table_page: usize,
     table_selected: &'a HashSet<String>,
-    table_confirm_delete: bool,
-    table_action_menu: Option<&'a str>,
     table_columns_open: bool,
     show_organizer: bool,
     show_material: bool,
@@ -6303,8 +5497,6 @@ struct PageView<'a> {
     open_wristband: Option<&'a WristbandDto>,
     detail_page: usize,
     detail_selected: &'a HashSet<String>,
-    detail_confirm_delete: bool,
-    detail_action_menu: Option<&'a str>,
     detail_columns_open: bool,
     detail_show_description: bool,
     detail_show_category: bool,
@@ -6319,6 +5511,7 @@ struct PageView<'a> {
     pending_data: Option<&'a PendingDataImport>,
     artwork_error: Option<&'static str>,
     data_error: Option<&'a str>,
+    generator_error: Option<&'static str>,
     data_create_open: bool,
     data_create_kind: DataCreateKind,
     data_column_name_input: &'a Entity<InputState>,
@@ -6334,6 +5527,7 @@ struct PageView<'a> {
     canvas_error: Option<&'a str>,
     canvas_locked: bool,
     canvas_dirty: bool,
+    has_saved_layout: bool,
     canvas_add_open: bool,
     canvas_bounds: &'a Rc<RefCell<Option<Bounds<Pixels>>>>,
     canvas_x_input: &'a Entity<InputState>,
@@ -6357,28 +5551,14 @@ struct PageView<'a> {
 }
 
 fn workspace_page(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let (placeholder_icon, placeholder_title, placeholder_description) =
-        if view.mode == WorkspaceMode::Studio {
-            (
-                view.section.icon(),
-                control_label(view.section.title_key()),
-                control_label(view.section.description_key()),
-            )
-        } else {
-            (
-                view.mode.icon(),
-                control_label(view.mode.label_key()),
-                control_label("gpui.shell.rebuilding"),
-            )
-        };
-    let show_projects =
-        view.mode == WorkspaceMode::Studio && view.section == SidebarSection::Projects;
-    let show_detail = view.mode == WorkspaceMode::Studio && view.open_project.is_some();
-    let show_wristband_detail = view.mode == WorkspaceMode::Studio && view.open_wristband.is_some();
+    let show_projects = view.section == SidebarSection::Projects;
+    let show_detail = show_projects && view.open_project.is_some();
+    let show_wristband_detail = show_projects && view.open_wristband.is_some();
     let show_project_detail = show_detail && !show_wristband_detail;
 
     div()
         .id("app-page")
+        .test_support()
         .flex_1()
         .min_w_0()
         .h_full()
@@ -6407,29 +5587,11 @@ fn workspace_page(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl Into
                 "projects-page-fade",
             ))
         })
-        .when(!show_projects && !show_detail, |this| {
-            this.child(fade_in(
-                page_placeholder(
-                    placeholder_icon,
-                    placeholder_title,
-                    placeholder_description,
-                    cx,
-                ),
-                format!(
-                    "page-fade-{}-{}",
-                    view.mode.label_key(),
-                    view.section.title_key()
-                ),
-            ))
-        })
+        .when(!show_projects, |this| this.child(view.records.clone()))
 }
 
-fn panel_mode_empty(mode: WorkspaceMode, _cx: &App) -> impl IntoElement {
-    let body_key = match mode {
-        WorkspaceMode::Team => "panel.team.empty",
-        WorkspaceMode::Console => "panel.console.empty",
-        WorkspaceMode::Studio => "panel.studio.empty",
-    };
+fn panel_empty(_cx: &App) -> impl IntoElement {
+    let body_key = "panel.studio.empty";
 
     div()
         .flex_1()
@@ -6442,7 +5604,7 @@ fn panel_mode_empty(mode: WorkspaceMode, _cx: &App) -> impl IntoElement {
         .child(
             Empty::new().header(
                 EmptyHeader::new()
-                    .title(EmptyTitle::new().child(control_label(mode.label_key())))
+                    .title(EmptyTitle::new().child(control_label("mode.studio")))
                     .description(EmptyDescription::new().child(control_label(body_key))),
             ),
         )
@@ -6982,7 +6144,6 @@ fn new_wristband_form(
 
 #[allow(clippy::too_many_arguments)]
 fn workspace_panel(
-    mode: WorkspaceMode,
     show_form: bool,
     name_input: &Entity<InputState>,
     description_input: &Entity<TextareaState>,
@@ -7045,7 +6206,7 @@ fn workspace_panel(
             ))
         })
         .when(!show_form && !show_wristband_form, |this| {
-            this.child(panel_mode_empty(mode, cx))
+            this.child(panel_empty(cx))
         })
         .child(
             div()
@@ -7206,74 +6367,21 @@ fn title_bar_separator(_cx: &App) -> impl IntoElement {
     Separator::vertical().h(px(16.)).mx(px(8.))
 }
 
-/// One Explorer-style navigation arrow: a borderless 32px ghost
-/// button (no hover background, tooltip) that renders dimmed and
-/// inert while disabled.
-#[allow(clippy::too_many_arguments)]
 fn nav_button(
     id: &'static str,
     icon: CatalogIcon,
     enabled: bool,
     tooltip: SharedString,
-    cx: &App,
-    overlay: &Entity<TooltipOverlay>,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui_kit::AnyElement {
-    let fg = cx.theme().foreground;
-    let muted = cx.theme().muted_foreground;
-    let bounds: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
-    let prepaint_bounds = bounds.clone();
-    let hover_bounds = bounds.clone();
-    let overlay = overlay.clone();
-    let icon_element = if enabled {
-        Icon::new(icon).small().cursor_pointer()
-    } else {
-        Icon::new(icon).small()
-    };
-    div()
-        .id(id)
-        .role(gpui_kit::Role::Button)
-        .aria_label(tooltip.clone())
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(32.))
-        .h(px(32.))
-        .rounded(px(6.))
-        .flex_shrink_0()
-        .text_color(if enabled { fg } else { muted })
-        .when(enabled, |this| {
-            this.cursor_pointer().on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                on_click(window, cx);
-            })
-        })
-        .when(enabled, |this| {
-            this.on_prepaint(move |bounds, _, _| {
-                *prepaint_bounds.borrow_mut() = Some(bounds);
-            })
-            .on_hover(move |hovered, window, cx| {
-                overlay.update(cx, |overlay, cx| {
-                    if *hovered {
-                        if let Some(bounds) = *hover_bounds.borrow() {
-                            let tooltip = tooltip.clone();
-                            overlay.request_show(
-                                TooltipRequest::new(bounds, move |window, cx| {
-                                    Tooltip::new(tooltip.clone()).build(window, cx)
-                                })
-                                .with_placement(Placement::Bottom),
-                                window,
-                                cx,
-                            );
-                        }
-                    } else {
-                        overlay.request_hide(window, cx);
-                    }
-                });
-            })
-        })
-        .child(icon_element)
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(icon)
+        .disabled(!enabled)
+        .accessibility_label(tooltip.clone())
+        .tooltip(tooltip)
+        .on_click(move |_, window, cx| on_click(window, cx))
         .into_any_element()
 }
 
@@ -7352,7 +6460,6 @@ fn nav_search_results(
 struct NavBarData {
     can_back: bool,
     can_forward: bool,
-    mode: WorkspaceMode,
     section: SidebarSection,
     project: Option<(String, String)>,
     wristband: Option<(String, String)>,
@@ -7365,12 +6472,7 @@ struct NavBarData {
 /// Back/Forward arrows, a breadcrumb address area (ancestor
 /// segments navigate), and a global search box on the right
 /// whose dropdown jumps to matching projects/wristbands.
-fn nav_bar(
-    data: NavBarData,
-    cx: &App,
-    shell: &Entity<Shell>,
-    overlay: &Entity<TooltipOverlay>,
-) -> impl IntoElement {
+fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
@@ -7382,19 +6484,13 @@ fn nav_bar(
     // current page, rendered inert.
     let list_location = NavLocation {
         section: SidebarSection::Projects,
-        mode: WorkspaceMode::Studio,
         project: None,
         wristband: None,
         wizard_step: WizardStep::Artwork,
     };
     let mut crumbs: Vec<(SharedString, Option<NavLocation>)> = Vec::new();
-    if data.mode != WorkspaceMode::Studio {
-        crumbs.push((control_label(data.mode.label_key()), None));
-    } else {
-        crumbs.push((
-            control_label(WorkspaceMode::Studio.label_key()),
-            Some(list_location.clone()),
-        ));
+    {
+        crumbs.push((control_label("mode.studio"), Some(list_location.clone())));
         if data.section != SidebarSection::Projects {
             crumbs.push((control_label(data.section.title_key()), None));
         } else {
@@ -7412,7 +6508,6 @@ fn nav_bar(
                                 SharedString::from(project_name.clone()),
                                 Some(NavLocation {
                                     section: SidebarSection::Projects,
-                                    mode: WorkspaceMode::Studio,
                                     project: Some(project_id.clone()),
                                     wristband: None,
                                     wizard_step: WizardStep::Artwork,
@@ -7437,39 +6532,28 @@ fn nav_bar(
                     .into_any_element(),
             );
         }
-        let segment_label = label.clone();
-        let segment = div()
-            .id(("nav-crumb", ix))
-            .role(gpui_kit::Role::Button)
-            .when(ix == 0, |this| this.aria_label(control_label("nav.home")))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h_full()
-            .px(px(8.))
-            .rounded(px(4.))
-            .flex_shrink_0()
-            .min_w(px(0.))
-            .text_sm()
-            .text_color(fg)
-            .when(ix == 0, |this| {
-                this.child(Icon::new(CatalogIcon::House).small().text_color(muted))
-            })
-            .when(ix != 0, |this| {
-                this.child(div().min_w(px(0.)).truncate().child(segment_label))
-            });
-        let segment = match target {
-            None => segment.into_any_element(),
-            Some(location) => {
-                let location = location.clone();
-                let crumb_shell = shell.clone();
-                segment
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        crumb_shell.update(cx, |this, cx| this.navigate_to(location.clone(), cx));
-                    })
-                    .into_any_element()
-            }
+        let segment = if let Some(location) = target {
+            let location = location.clone();
+            let shell = shell.clone();
+            Button::new(("nav-crumb", ix))
+                .ghost()
+                .small()
+                .when(ix == 0, |b| {
+                    b.icon(CatalogIcon::House)
+                        .accessibility_label(control_label("nav.home"))
+                })
+                .when(ix != 0, |b| b.label(label.clone()))
+                .on_click(move |_, _, cx| {
+                    shell.update(cx, |s, cx| s.navigate_to(location.clone(), cx))
+                })
+                .into_any_element()
+        } else {
+            div()
+                .text_sm()
+                .truncate()
+                .text_color(fg)
+                .child(label.clone())
+                .into_any_element()
         };
         crumb_items.push(segment);
     }
@@ -7552,8 +6636,6 @@ fn nav_bar(
                     CatalogIcon::ArrowLeft,
                     data.can_back,
                     control_label("nav.back"),
-                    cx,
-                    overlay,
                     move |_, cx| {
                         back_shell.update(cx, |this, cx| this.go_back_nav(cx));
                     },
@@ -7563,8 +6645,6 @@ fn nav_bar(
                     CatalogIcon::ArrowRight,
                     data.can_forward,
                     control_label("nav.forward"),
-                    cx,
-                    overlay,
                     move |_, cx| {
                         forward_shell.update(cx, |this, cx| this.go_forward_nav(cx));
                     },
@@ -7664,13 +6744,11 @@ fn title_bar_actions(
     window: &Window,
     cx: &App,
     overlay: &Entity<TooltipOverlay>,
-    update_available: bool,
     theme: ThemeChoice,
     shell: &Entity<Shell>,
-    avatar_open: bool,
-    notifications_open: bool,
     sidebar_open: bool,
     panel_open: bool,
+    panel_available: bool,
 ) -> impl IntoElement {
     let corner = window_corner_radii(window, cx).top_right;
     let (maximize_icon, maximize_label) = if window.is_maximized() {
@@ -7684,21 +6762,7 @@ fn title_bar_actions(
         .items_center()
         .h_full()
         .flex_shrink_0()
-        .when(update_available, |this| {
-            this.child(icon_button(
-                cx,
-                overlay,
-                "window-update",
-                Icon::new(CatalogIcon::Download),
-                control_label("window.update"),
-                false,
-                corner,
-                None,
-                |_, _| {},
-            ))
-        })
-        .child(notifications_menu(notifications_open, cx, overlay, shell))
-        .child(avatar_menu(avatar_open, cx, overlay, shell, theme))
+        .child(appearance_menu(shell, theme))
         .child({
             let sidebar_shell = shell.clone();
             icon_button(
@@ -7721,27 +6785,29 @@ fn title_bar_actions(
                 move |_, cx| sidebar_shell.update(cx, |this, cx| this.toggle_sidebar(cx)),
             )
         })
-        .child({
-            let panel_shell = shell.clone();
-            icon_button(
-                cx,
-                overlay,
-                "window-panel-toggle",
-                Icon::new(if panel_open {
-                    CatalogIcon::PanelRightClose
-                } else {
-                    CatalogIcon::PanelRightOpen
-                }),
-                control_label(if panel_open {
-                    "panel.hide"
-                } else {
-                    "panel.show"
-                }),
-                false,
-                corner,
-                None,
-                move |_, cx| panel_shell.update(cx, |this, cx| this.toggle_panel(cx)),
-            )
+        .when(panel_available, |this| {
+            this.child({
+                let panel_shell = shell.clone();
+                icon_button(
+                    cx,
+                    overlay,
+                    "window-panel-toggle",
+                    Icon::new(if panel_open {
+                        CatalogIcon::PanelRightClose
+                    } else {
+                        CatalogIcon::PanelRightOpen
+                    }),
+                    control_label(if panel_open {
+                        "panel.hide"
+                    } else {
+                        "panel.show"
+                    }),
+                    false,
+                    corner,
+                    None,
+                    move |_, cx| panel_shell.update(cx, |this, cx| this.toggle_panel(cx)),
+                )
+            })
         })
         .child(title_bar_separator(cx))
         .child(icon_button(
@@ -7781,28 +6847,23 @@ fn title_bar_actions(
 
 #[allow(dead_code)] // wired in as pages return
 pub struct Shell {
+    records: Entity<records::Records>,
+    delete_failure: Option<deletion::DeleteFailure>,
     service: Service,
     tooltip: Entity<TooltipOverlay>,
-    update_available: bool,
     version: SharedString,
     status_context: SharedString,
     settings_path: PathBuf,
     theme: ThemeChoice,
-    avatar_menu_open: bool,
-    notifications_open: bool,
     sidebar_open: bool,
     panel_open: bool,
     section: SidebarSection,
-    mode: WorkspaceMode,
-    mode_menu_open: bool,
     dashboard: Option<DashboardOverview>,
     chart_range: ChartRange,
     projects: Vec<ProjectDto>,
     wristbands: Vec<WristbandDto>,
     table_page: usize,
     table_selected: HashSet<String>,
-    table_confirm_delete: bool,
-    table_action_menu: Option<String>,
     open_project: Option<String>,
     open_wristband: Option<String>,
     detail_artwork: Option<ArtworkDto>,
@@ -7813,6 +6874,7 @@ pub struct Shell {
     pending_data: Option<PendingDataImport>,
     artwork_error: Option<&'static str>,
     data_error: Option<String>,
+    generator_error: Option<&'static str>,
     data_create_open: bool,
     data_create_kind: DataCreateKind,
     data_column_name_input: Entity<InputState>,
@@ -7823,6 +6885,7 @@ pub struct Shell {
     data_value_input: Entity<InputState>,
     canvas_elements: Vec<ElementDto>,
     canvas_saved: Vec<ElementDto>,
+    canvas_drafts: HashMap<String, CanvasDraft>,
     canvas_selected: Option<usize>,
     canvas_preview: Option<Arc<Image>>,
     canvas_problems: Vec<MessageDto>,
@@ -7867,8 +6930,6 @@ pub struct Shell {
     nav_search_pending_clear: bool,
     detail_page: usize,
     detail_selected: HashSet<String>,
-    detail_confirm_delete: bool,
-    detail_action_menu: Option<String>,
     detail_columns_open: bool,
     detail_show_description: bool,
     detail_show_category: bool,
@@ -7897,6 +6958,7 @@ pub struct Shell {
     show_new_project_form: bool,
     new_project_error: Option<String>,
     panel_width: f32,
+    compact_form: bool,
     sidebar_epoch: u64,
     panel_epoch: u64,
     sidebar_anim_from: f32,
@@ -7966,13 +7028,19 @@ impl Shell {
             InputState::new(window, cx).placeholder(control_label("projects.detail.prefix"))
         });
         let data_length_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("projects.detail.length"))
+            let mut input = InputState::new(window, cx);
+            input.set_value("8", window, cx);
+            input
         });
         let data_digits_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("projects.detail.digits"))
+            let mut input = InputState::new(window, cx);
+            input.set_value("6", window, cx);
+            input
         });
         let data_start_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("projects.detail.start"))
+            let mut input = InputState::new(window, cx);
+            input.set_value("1", window, cx);
+            input
         });
         let data_value_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(control_label("projects.detail.value"))
@@ -7983,29 +7051,25 @@ impl Shell {
             cx.new(|cx| InputState::new(window, cx).placeholder(control_label("canvas.offsetY")));
         let canvas_w_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(control_label("canvas.width")));
+        let records = cx.new(|cx| records::Records::new(service.clone(), window, cx));
         let mut this = Self {
+            records,
+            delete_failure: None,
             service,
             tooltip: cx.new(|_| TooltipOverlay::new()),
-            update_available: false,
             version: format!("v{}", env!("CARGO_PKG_VERSION")).into(),
-            status_context: control_label(WorkspaceMode::default().label_key()),
+            status_context: control_label(SidebarSection::Projects.title_key()),
             settings_path,
             theme,
-            avatar_menu_open: false,
-            notifications_open: false,
             sidebar_open: true,
             panel_open: false,
             section: SidebarSection::Projects,
-            mode: WorkspaceMode::default(),
-            mode_menu_open: false,
             dashboard: None,
             chart_range: ChartRange::default(),
             projects: Vec::new(),
             wristbands: Vec::new(),
             table_page: 0,
             table_selected: HashSet::new(),
-            table_confirm_delete: false,
-            table_action_menu: None,
             open_project: None,
             open_wristband: None,
             detail_artwork: None,
@@ -8016,6 +7080,7 @@ impl Shell {
             pending_data: None,
             artwork_error: None,
             data_error: None,
+            generator_error: None,
             data_create_open: false,
             data_create_kind: DataCreateKind::Uid,
             data_column_name_input,
@@ -8026,6 +7091,7 @@ impl Shell {
             data_value_input,
             canvas_elements: Vec::new(),
             canvas_saved: Vec::new(),
+            canvas_drafts: HashMap::new(),
             canvas_selected: None,
             canvas_preview: None,
             canvas_problems: Vec::new(),
@@ -8074,8 +7140,6 @@ impl Shell {
             nav_search_pending_clear: false,
             detail_page: 0,
             detail_selected: HashSet::new(),
-            detail_confirm_delete: false,
-            detail_action_menu: None,
             detail_columns_open: false,
             detail_show_description: true,
             detail_show_category: true,
@@ -8104,6 +7168,7 @@ impl Shell {
             show_new_project_form: false,
             new_project_error: None,
             panel_width: PANEL_MAX_WIDTH,
+            compact_form: false,
             sidebar_epoch: 0,
             panel_epoch: 0,
             sidebar_anim_from: 256.,
@@ -8229,41 +7294,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_avatar_menu(&mut self, cx: &mut Context<Self>) {
-        self.avatar_menu_open = !self.avatar_menu_open;
-        if self.avatar_menu_open {
-            self.notifications_open = false;
-            self.mode_menu_open = false;
-            self.table_action_menu = None;
-            self.table_columns_open = false;
-            self.detail_action_menu = None;
-            self.detail_columns_open = false;
-            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        }
-        cx.notify();
-    }
-
-    fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
-        self.notifications_open = !self.notifications_open;
-        if self.notifications_open {
-            self.avatar_menu_open = false;
-            self.mode_menu_open = false;
-            self.table_action_menu = None;
-            self.table_columns_open = false;
-            self.detail_action_menu = None;
-            self.detail_columns_open = false;
-            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        }
-        cx.notify();
-    }
-
     fn dismiss_menus(&mut self, cx: &mut Context<Self>) {
-        self.avatar_menu_open = false;
-        self.notifications_open = false;
-        self.mode_menu_open = false;
-        self.table_action_menu = None;
         self.table_columns_open = false;
-        self.detail_action_menu = None;
         self.detail_columns_open = false;
         self.material_open = false;
         self.organizer_open = false;
@@ -8276,11 +7308,6 @@ impl Shell {
     fn toggle_table_columns(&mut self, cx: &mut Context<Self>) {
         self.table_columns_open = !self.table_columns_open;
         if self.table_columns_open {
-            self.avatar_menu_open = false;
-            self.notifications_open = false;
-            self.mode_menu_open = false;
-            self.table_action_menu = None;
-            self.detail_action_menu = None;
             self.detail_columns_open = false;
             self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
         }
@@ -8297,54 +7324,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_mode_menu(&mut self, cx: &mut Context<Self>) {
-        self.mode_menu_open = !self.mode_menu_open;
-        if self.mode_menu_open {
-            self.avatar_menu_open = false;
-            self.notifications_open = false;
-            self.table_action_menu = None;
-            self.table_columns_open = false;
-            self.detail_action_menu = None;
-            self.detail_columns_open = false;
-            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        }
-        cx.notify();
-    }
-
-    fn set_mode(&mut self, mode: WorkspaceMode, cx: &mut Context<Self>) {
-        if self.mode == mode && !self.mode_menu_open {
-            return;
-        }
-        let before = self.nav_location();
-        self.mode = mode;
-        self.mode_menu_open = false;
-        self.open_project = None;
-        self.open_wristband = None;
-        self.clear_wristband_detail();
-        self.clear_wristband_form();
-        self.show_new_project_form = false;
-        self.new_project_error = None;
-        if mode == WorkspaceMode::Studio && self.section == SidebarSection::Projects {
-            self.refresh_overview();
-        }
-        self.status_context = if mode == WorkspaceMode::Studio {
-            control_label(self.section.title_key())
-        } else {
-            control_label(mode.label_key())
-        };
-        self.commit_nav_history(before);
-        self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        cx.notify();
-    }
-
     fn refresh_overview(&mut self) {
         self.dashboard = self.service.dashboard().ok();
         self.projects = self.service.list_projects().unwrap_or_default();
         self.wristbands = self.service.all_wristbands().unwrap_or_default();
         self.table_page = 0;
         self.table_selected.clear();
-        self.table_confirm_delete = false;
-        self.table_action_menu = None;
     }
 
     fn set_dashboard_range(&mut self, range: ChartRange, cx: &mut Context<Self>) {
@@ -8354,29 +7339,6 @@ impl Shell {
         self.chart_range = range;
         self.table_page = 0;
         self.table_selected.clear();
-        self.table_action_menu = None;
-        cx.notify();
-    }
-
-    fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        self.table_action_menu = None;
-        if !self.table_confirm_delete {
-            self.table_confirm_delete = true;
-            cx.notify();
-            return;
-        }
-        let ids: Vec<String> = self.table_selected.iter().cloned().collect();
-        let open_deleted = self
-            .open_project
-            .as_ref()
-            .is_some_and(|open| ids.contains(open));
-        for id in ids {
-            self.service.delete_project(&id).ok();
-        }
-        if open_deleted {
-            self.open_project = None;
-        }
-        self.refresh_overview();
         cx.notify();
     }
 
@@ -8391,8 +7353,6 @@ impl Shell {
     }
 
     fn toggle_detail_row(&mut self, id: String, cx: &mut Context<Self>) {
-        self.detail_confirm_delete = false;
-        self.detail_action_menu = None;
         if !self.detail_selected.remove(&id) {
             self.detail_selected.insert(id);
         }
@@ -8400,8 +7360,6 @@ impl Shell {
     }
 
     fn toggle_detail_page(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        self.detail_confirm_delete = false;
-        self.detail_action_menu = None;
         let all_selected = ids.iter().all(|id| self.detail_selected.contains(id));
         if all_selected {
             for id in ids {
@@ -8420,71 +7378,13 @@ impl Shell {
             return;
         }
         self.detail_page = page;
-        self.detail_action_menu = None;
-        cx.notify();
-    }
-
-    fn delete_detail_selected(&mut self, cx: &mut Context<Self>) {
-        self.detail_action_menu = None;
-        if !self.detail_confirm_delete {
-            self.detail_confirm_delete = true;
-            cx.notify();
-            return;
-        }
-        let ids: Vec<String> = self.detail_selected.iter().cloned().collect();
-        let open_wristband_deleted = self
-            .open_wristband
-            .as_ref()
-            .is_some_and(|open| ids.contains(open));
-        for id in &ids {
-            self.service.delete_wristband(id).ok();
-        }
-        if open_wristband_deleted {
-            self.open_wristband = None;
-            self.clear_wristband_detail();
-        }
-        self.detail_selected.clear();
-        self.detail_confirm_delete = false;
-        self.refresh_overview();
-        let total = self.detail_filtered().len();
-        let pages = total.div_ceil(10).max(1);
-        self.detail_page = self.detail_page.min(pages - 1);
-        cx.notify();
-    }
-
-    fn arm_detail_delete(&mut self, id: String, cx: &mut Context<Self>) {
-        self.detail_action_menu = None;
-        self.detail_selected.clear();
-        self.detail_selected.insert(id);
-        self.detail_confirm_delete = true;
-        cx.notify();
-    }
-
-    fn toggle_detail_action_menu(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.detail_action_menu.as_deref() == Some(id.as_str()) {
-            self.detail_action_menu = None;
-        } else {
-            self.detail_action_menu = Some(id);
-            self.avatar_menu_open = false;
-            self.notifications_open = false;
-            self.mode_menu_open = false;
-            self.table_action_menu = None;
-            self.table_columns_open = false;
-            self.detail_columns_open = false;
-            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        }
         cx.notify();
     }
 
     fn toggle_detail_columns(&mut self, cx: &mut Context<Self>) {
         self.detail_columns_open = !self.detail_columns_open;
         if self.detail_columns_open {
-            self.avatar_menu_open = false;
-            self.notifications_open = false;
-            self.mode_menu_open = false;
-            self.table_action_menu = None;
             self.table_columns_open = false;
-            self.detail_action_menu = None;
             self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
         }
         cx.notify();
@@ -8507,7 +7407,6 @@ impl Shell {
         if self.open_project.is_none() {
             return;
         }
-        self.detail_action_menu = None;
         self.detail_columns_open = false;
         self.show_new_project_form = false;
         self.new_project_error = None;
@@ -8536,6 +7435,7 @@ impl Shell {
     }
 
     fn cancel_wristband_form(&mut self, cx: &mut Context<Self>) {
+        self.page_focus = Some(PageFocus::new("detail-add-wristband", cx));
         self.show_wristband_form = false;
         self.wristband_error = None;
         self.material_open = false;
@@ -8632,8 +7532,6 @@ impl Shell {
     }
 
     fn toggle_table_row(&mut self, id: String, cx: &mut Context<Self>) {
-        self.table_confirm_delete = false;
-        self.table_action_menu = None;
         if !self.table_selected.remove(&id) {
             self.table_selected.insert(id);
         }
@@ -8641,8 +7539,6 @@ impl Shell {
     }
 
     fn toggle_table_page(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        self.table_confirm_delete = false;
-        self.table_action_menu = None;
         let all_selected = ids.iter().all(|id| self.table_selected.contains(id));
         if all_selected {
             for id in ids {
@@ -8661,45 +7557,23 @@ impl Shell {
             return;
         }
         self.table_page = page;
-        self.table_action_menu = None;
-        cx.notify();
-    }
-
-    fn toggle_table_action_menu(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.table_action_menu.as_deref() == Some(id.as_str()) {
-            self.table_action_menu = None;
-        } else {
-            self.table_action_menu = Some(id);
-            self.avatar_menu_open = false;
-            self.notifications_open = false;
-            self.mode_menu_open = false;
-            self.table_columns_open = false;
-            self.detail_action_menu = None;
-            self.detail_columns_open = false;
-            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        }
-        cx.notify();
-    }
-
-    fn arm_project_delete(&mut self, id: String, cx: &mut Context<Self>) {
-        self.table_action_menu = None;
-        self.table_selected.clear();
-        self.table_selected.insert(id);
-        self.table_confirm_delete = true;
         cx.notify();
     }
 
     fn open_wristband(&mut self, id: String, cx: &mut Context<Self>) {
         let before = self.nav_location();
-        let Some((item_id, item_name)) = self
+        let Some((item_id, item_name, project_id)) = self
             .wristbands
             .iter()
             .find(|w| w.id == id)
-            .map(|w| (w.id.clone(), w.name.clone()))
+            .map(|w| (w.id.clone(), w.name.clone(), w.project_id.clone()))
         else {
             return;
         };
         self.page_focus = Some(PageFocus::new("wristband-detail-page", cx));
+        self.leave_wristband();
+        self.open_project = Some(project_id);
+        self.section = SidebarSection::Projects;
         self.open_wristband = Some(id);
         self.load_wristband_detail();
         self.wizard_step = if self.detail_artwork.is_none() {
@@ -8716,8 +7590,6 @@ impl Shell {
         };
         self.detail_selected.clear();
         self.detail_selected.insert(item_id);
-        self.detail_confirm_delete = false;
-        self.detail_action_menu = None;
         self.detail_columns_open = false;
         self.status_context = item_name.into();
         self.commit_nav_history(before);
@@ -8737,6 +7609,22 @@ impl Shell {
         } else {
             Vec::new()
         };
+    }
+
+    fn leave_wristband(&mut self) {
+        if let Some(id) = self.open_wristband.take()
+            && !self.canvas_locked()
+            && self.canvas_elements != self.canvas_saved
+        {
+            self.canvas_drafts.insert(
+                id,
+                CanvasDraft {
+                    saved: std::mem::take(&mut self.canvas_saved),
+                    elements: std::mem::take(&mut self.canvas_elements),
+                },
+            );
+        }
+        self.clear_wristband_detail();
     }
 
     fn clear_wristband_detail(&mut self) {
@@ -8786,6 +7674,12 @@ impl Shell {
             .map(|layout| layout.elements)
             .unwrap_or_default();
         self.canvas_saved = self.canvas_elements.clone();
+        if let Some(draft) = self.canvas_drafts.remove(&id)
+            && !self.canvas_locked()
+            && draft.saved == self.canvas_saved
+        {
+            self.canvas_elements = draft.elements;
+        }
         self.canvas_selected = None;
         self.canvas_problems.clear();
         self.canvas_error = None;
@@ -9232,26 +8126,16 @@ impl Shell {
     fn nav_location(&self) -> NavLocation {
         NavLocation {
             section: self.section,
-            mode: self.mode,
             project: self.open_project.clone(),
             wristband: self.open_wristband.clone(),
             wizard_step: self.wizard_step,
         }
     }
 
-    /// Records `before` on the Back stack when a navigation entry
-    /// point actually changed the page (and clears Forward). A
-    /// change that crosses a mode boundary instead clears both
-    /// stacks: Team/Console/Studio are separate workspaces, so
-    /// Back/Forward never move the user out of the current mode.
+    /// A new navigation clears Forward. Wizard steps stay within the current page.
     fn commit_nav_history(&mut self, before: NavLocation) {
         let after = self.nav_location();
         if after == before {
-            return;
-        }
-        if after.mode != before.mode {
-            self.nav_back.clear();
-            self.nav_forward.clear();
             return;
         }
         self.nav_back.push(before);
@@ -9305,7 +8189,8 @@ impl Shell {
     }
 
     fn pick_first_nav_search_hit(&mut self, cx: &mut Context<Self>) {
-        let hits = nav_search_results(&self.projects, &self.wristbands, &self.nav_search_query);
+        let query = self.nav_search_input.read(cx).value();
+        let hits = nav_search_results(&self.projects, &self.wristbands, &query);
         if let Some(hit) = hits.into_iter().next() {
             self.open_nav_search_hit(hit, cx);
         }
@@ -9330,39 +8215,42 @@ impl Shell {
             location.project = None;
             location.wristband = None;
             location.section = SidebarSection::Projects;
-            location.mode = WorkspaceMode::Studio;
         }
         if let Some(wristband_id) = location.wristband.clone() {
             match self.wristbands.iter().find(|item| item.id == wristband_id) {
                 Some(item) if self.projects.iter().any(|p| p.id == item.project_id) => {
                     location.project = Some(item.project_id.clone());
                     location.section = SidebarSection::Projects;
-                    location.mode = WorkspaceMode::Studio;
                 }
                 _ => location.wristband = None,
             }
         }
 
         let project_changed = self.open_project != location.project;
-        self.mode = location.mode;
         self.section = location.section;
-        self.mode_menu_open = false;
+        self.records
+            .update(cx, |r, cx| r.open(location.section, cx));
         self.open_project = location.project.clone();
 
         if let Some(wristband_id) = location.wristband.clone() {
             if self.open_wristband.as_deref() != Some(wristband_id.as_str()) {
+                self.leave_wristband();
                 self.open_wristband = Some(wristband_id.clone());
                 self.load_wristband_detail();
                 self.detail_selected.clear();
                 self.detail_selected.insert(wristband_id);
-                self.detail_confirm_delete = false;
-                self.detail_action_menu = None;
                 self.detail_columns_open = false;
             }
-            self.set_wizard_step(location.wizard_step, cx);
+            self.wizard_step = location.wizard_step;
+            if self.wizard_step == WizardStep::Preview {
+                if self.canvas_elements == self.canvas_saved {
+                    self.refresh_merge_preview();
+                } else {
+                    self.wizard_step = WizardStep::Canvas;
+                }
+            }
         } else if self.open_wristband.is_some() {
-            self.open_wristband = None;
-            self.clear_wristband_detail();
+            self.leave_wristband();
         }
 
         if project_changed || location.project.is_none() {
@@ -9381,16 +8269,11 @@ impl Shell {
             .and_then(|id| self.projects.iter().find(|project| &project.id == id))
         {
             project.name.clone().into()
-        } else if location.mode == WorkspaceMode::Studio {
-            control_label(location.section.title_key())
         } else {
-            control_label(location.mode.label_key())
+            control_label(location.section.title_key())
         };
 
-        if location.project.is_none()
-            && location.section == SidebarSection::Projects
-            && location.mode == WorkspaceMode::Studio
-        {
+        if location.project.is_none() && location.section == SidebarSection::Projects {
             self.refresh_overview();
         }
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
@@ -9604,6 +8487,9 @@ impl Shell {
                     .map_err(|error| i18n::translate_error(&error, Lang::En));
                 if outcome.is_ok() {
                     this.refresh_overview();
+                    if this.section != SidebarSection::Projects {
+                        this.records.update(cx, |r, cx| r.open(this.section, cx));
+                    }
                     if this.open_wristband.as_ref() == Some(&id) {
                         this.detail_data = this.service.data(&id).ok();
                         this.refresh_merge_preview();
@@ -9821,6 +8707,7 @@ impl Shell {
     }
 
     fn open_data_create(&mut self, cx: &mut Context<Self>) {
+        self.generator_error = None;
         self.data_create_open = true;
         self.data_error = None;
         cx.notify();
@@ -9833,11 +8720,13 @@ impl Shell {
     }
 
     fn set_data_create_kind(&mut self, kind: DataCreateKind, cx: &mut Context<Self>) {
+        self.generator_error = None;
+        self.data_error = None;
         self.data_create_kind = kind;
         cx.notify();
     }
 
-    fn create_data_from_form(&mut self, cx: &mut Context<Self>) {
+    fn create_data_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.open_wristband.clone() else {
             return;
         };
@@ -9847,35 +8736,53 @@ impl Shell {
             .value()
             .trim()
             .to_string();
+        self.generator_error = None;
+        self.data_error = None;
         if name.is_empty() {
-            self.data_error = Some(control_label("projects.panel.nameRequired").to_string());
+            self.generator_error = Some("projects.panel.nameRequired");
+            window.focus(&self.data_column_name_input.focus_handle(cx), cx);
             cx.notify();
             return;
         }
-        let prefix = self.data_prefix_input.read(cx).value().trim().to_string();
-        let number = |input: &Entity<InputState>, fallback: u32| {
+        let prefix = self.data_prefix_input.read(cx).value().trim().to_owned();
+        let number = |input: &Entity<InputState>, range: std::ops::RangeInclusive<u32>, key| {
             input
                 .read(cx)
                 .value()
                 .trim()
                 .parse::<u32>()
                 .ok()
-                .filter(|value| *value > 0)
-                .unwrap_or(fallback)
+                .filter(|n| range.contains(n))
+                .ok_or((input.clone(), key))
         };
-        let kind = match self.data_create_kind {
-            DataCreateKind::Uid => ColumnKindDto::Uid {
-                prefix,
-                length: number(&self.data_length_input, 8),
-            },
-            DataCreateKind::Sequential => ColumnKindDto::Sequential {
-                prefix,
-                digits: number(&self.data_digits_input, 6),
-                start: number(&self.data_start_input, 1),
-            },
-            DataCreateKind::Static => ColumnKindDto::Static {
-                value: self.data_value_input.read(cx).value().trim().to_string(),
-            },
+        let kind = (|| {
+            Ok(match self.data_create_kind {
+                DataCreateKind::Uid => ColumnKindDto::Uid {
+                    prefix,
+                    length: number(&self.data_length_input, 4..=10, "error.data.hexLength")?,
+                },
+                DataCreateKind::Sequential => ColumnKindDto::Sequential {
+                    prefix,
+                    digits: number(&self.data_digits_input, 1..=6, "error.data.digits")?,
+                    start: number(
+                        &self.data_start_input,
+                        0..=999_999,
+                        "error.data.firstNumber",
+                    )?,
+                },
+                DataCreateKind::Static => ColumnKindDto::Static {
+                    value: self.data_value_input.read(cx).value().trim().to_owned(),
+                },
+            })
+        })();
+        let kind = match kind {
+            Ok(kind) => kind,
+            Err((field, key)) => {
+                self.generator_error = Some(key);
+                window.focus(&field.focus_handle(cx), cx);
+                cx.notify();
+                return;
+            }
         };
         match self
             .service
@@ -9956,12 +8863,14 @@ impl Shell {
             this.update(cx, |this, cx| {
                 let outcome = result
                     .map(|imported| {
+                        this.leave_wristband();
                         for band in this
                             .wristbands
                             .iter()
                             .filter(|b| b.project_id == imported.project_id)
                         {
                             this.print_outcomes.remove(&band.id);
+                            this.canvas_drafts.remove(&band.id);
                         }
                         this.refresh_overview();
                         this.open_project(imported.project_id, cx);
@@ -10039,37 +8948,14 @@ impl Shell {
             return;
         };
         self.page_focus = Some(PageFocus::new("project-export", cx));
+        self.peek_sidebar = false;
         self.open_project = Some(id);
-        self.open_wristband = None;
-        self.clear_wristband_detail();
+        self.leave_wristband();
         self.section = SidebarSection::Projects;
-        self.mode = WorkspaceMode::Studio;
-        self.mode_menu_open = false;
         self.table_selected.clear();
         self.table_selected.insert(project_id);
-        self.table_confirm_delete = false;
-        self.table_action_menu = None;
         self.table_columns_open = false;
         self.status_context = project_name.into();
-        self.commit_nav_history(before);
-        self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
-        cx.notify();
-    }
-
-    fn open_recent_project(&mut self, id: String, name: SharedString, cx: &mut Context<Self>) {
-        let before = self.nav_location();
-        self.section = SidebarSection::Projects;
-        self.mode = WorkspaceMode::Studio;
-        self.mode_menu_open = false;
-        self.table_page = 0;
-        self.open_project = Some(id.clone());
-        self.open_wristband = None;
-        self.clear_wristband_detail();
-        self.table_selected.clear();
-        self.table_selected.insert(id);
-        self.table_confirm_delete = false;
-        self.table_action_menu = None;
-        self.status_context = name;
         self.commit_nav_history(before);
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
         cx.notify();
@@ -10078,23 +8964,15 @@ impl Shell {
     fn open_section(&mut self, section: SidebarSection, cx: &mut Context<Self>) {
         let before = self.nav_location();
         self.open_project = None;
-        self.open_wristband = None;
-        self.clear_wristband_detail();
+        self.leave_wristband();
         self.clear_wristband_form();
         if section == SidebarSection::Projects {
             self.refresh_overview();
         }
-        let mode_reset = self.mode != WorkspaceMode::Studio;
-        if self.section == section && !mode_reset && !self.mode_menu_open {
-            self.commit_nav_history(before.clone());
-            if section == SidebarSection::Projects {
-                cx.notify();
-            }
-            return;
-        }
+        self.peek_sidebar = false;
         self.section = section;
-        self.mode = WorkspaceMode::Studio;
-        self.mode_menu_open = false;
+        self.show_new_project_form = false;
+        self.records.update(cx, |r, cx| r.open(section, cx));
         self.status_context = control_label(section.title_key());
         self.commit_nav_history(before);
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
@@ -10102,8 +8980,10 @@ impl Shell {
     }
 
     fn open_new_project_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.table_action_menu = None;
-        self.table_confirm_delete = false;
+        if self.show_new_project_form && self.panel_open {
+            window.focus(&self.project_name_input.focus_handle(cx), cx);
+            return;
+        }
         if !self.panel_open {
             self.panel_epoch = self.panel_epoch.wrapping_add(1);
             self.panel_anim_from = 0.;
@@ -10127,6 +9007,7 @@ impl Shell {
     }
 
     fn cancel_new_project(&mut self, cx: &mut Context<Self>) {
+        self.page_focus = Some(PageFocus::new("projects-add", cx));
         self.show_new_project_form = false;
         self.new_project_error = None;
         self.organizer_open = false;
@@ -10233,7 +9114,7 @@ impl Shell {
         self.peek_pointer = (x, y);
         self.peek_viewport = (width, height);
         let in_workspace = y >= f32::from(TITLE_BAR_H) && y <= height - 28.;
-        if self.sidebar_open {
+        if self.sidebar_open && !self.compact_form {
             if self.peek_sidebar {
                 self.peek_sidebar = false;
                 changed = true;
@@ -10340,6 +9221,11 @@ impl Shell {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.compact_form {
+            self.peek_sidebar = !self.peek_sidebar;
+            cx.notify();
+            return;
+        }
         self.sidebar_open = !self.sidebar_open;
         self.sidebar_epoch = self.sidebar_epoch.wrapping_add(1);
         self.sidebar_anim_from = if self.sidebar_open { 0. } else { 256. };
@@ -10426,15 +9312,6 @@ impl Shell {
         }
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
         cx.notify();
-    }
-
-    /// Shows the update affordance once an update check reports a newer build.
-    #[allow(dead_code)]
-    pub fn set_update_available(&mut self, available: bool, cx: &mut Context<Self>) {
-        if self.update_available != available {
-            self.update_available = available;
-            cx.notify();
-        }
     }
 
     /// Lets the current page replace the contextual status message.
@@ -10591,19 +9468,30 @@ impl Render for Shell {
         let move_shell = shell.clone();
         let up_shell = shell.clone();
         let dismiss_shell = shell.clone();
-        let sidebar_to = if self.sidebar_open { 256. } else { 0. };
-        let sidebar_from = self.sidebar_anim_from;
-        let panel_to = if self.panel_open && self.panel_has_content() {
-            self.panel_width
+        let viewport_width = f32::from(window.viewport_size().width);
+        let form_open = self.panel_open && self.panel_has_content();
+        let compact_form = form_open && viewport_width < 1280.;
+        self.compact_form = compact_form;
+        let panel_width = self
+            .panel_width
+            .min((viewport_width * 0.42).max(PANEL_MIN_WIDTH));
+        let sidebar_to = if self.sidebar_open && !compact_form {
+            256.
         } else {
             0.
         };
-        let panel_from = self.panel_anim_from;
-        let peek_panel_width = self.panel_width;
+        let sidebar_from = if compact_form {
+            0.
+        } else {
+            self.sidebar_anim_from
+        };
+        let panel_to = if form_open { panel_width } else { 0. };
+        let panel_from = self.panel_anim_from.min(panel_width);
+        let peek_panel_width = panel_width;
         // GPUI has no backdrop blur; a translucent veil over the page is the
         // supported stand-in while a peek pane floats above it.
-        let peek_active =
-            (self.peek_sidebar && !self.sidebar_open) || (self.peek_panel && !self.panel_open);
+        let peek_active = (self.peek_sidebar && (!self.sidebar_open || compact_form))
+            || (self.peek_panel && !self.panel_open);
         let peek_scrim = cx.theme().background.opacity(0.62);
         let organizers = distinct_organizers(&self.projects);
         let materials = distinct_materials(&self.wristbands);
@@ -10621,7 +9509,6 @@ impl Render for Shell {
         let nav_bar_data = NavBarData {
             can_back: !self.nav_back.is_empty(),
             can_forward: !self.nav_forward.is_empty(),
-            mode: self.mode,
             section: self.section,
             project: self
                 .open_project
@@ -10642,18 +9529,22 @@ impl Render for Shell {
             ),
         };
         let page = PageView {
+            records: &self.records,
+            delete_error: self
+                .delete_failure
+                .as_ref()
+                .filter(|f| f.project == self.open_project)
+                .map(|f| f.message.as_str()),
+            compact_projects: viewport_width - sidebar_to - panel_to < 740.,
             page_focus: self.page_focus.as_ref(),
             project_transfer: &self.project_transfer,
             section: self.section,
-            mode: self.mode,
             dashboard: self.dashboard.as_ref(),
             projects: &self.projects,
             range: self.chart_range,
             wristbands: &self.wristbands,
             table_page: self.table_page,
             table_selected: &self.table_selected,
-            table_confirm_delete: self.table_confirm_delete,
-            table_action_menu: self.table_action_menu.as_deref(),
             table_columns_open: self.table_columns_open,
             show_organizer: self.show_organizer,
             show_material: self.show_material,
@@ -10669,8 +9560,6 @@ impl Render for Shell {
                 .and_then(|id| self.wristbands.iter().find(|w| &w.id == id)),
             detail_page: self.detail_page,
             detail_selected: &self.detail_selected,
-            detail_confirm_delete: self.detail_confirm_delete,
-            detail_action_menu: self.detail_action_menu.as_deref(),
             detail_columns_open: self.detail_columns_open,
             detail_show_description: self.detail_show_description,
             detail_show_category: self.detail_show_category,
@@ -10685,6 +9574,7 @@ impl Render for Shell {
             pending_data: self.pending_data.as_ref(),
             artwork_error: self.artwork_error,
             data_error: self.data_error.as_deref(),
+            generator_error: self.generator_error,
             data_create_open: self.data_create_open,
             data_create_kind: self.data_create_kind,
             data_column_name_input: &self.data_column_name_input,
@@ -10704,6 +9594,7 @@ impl Render for Shell {
                 .map(|data| data.locked)
                 .unwrap_or(false),
             canvas_dirty: self.canvas_elements != self.canvas_saved,
+            has_saved_layout: !self.canvas_saved.is_empty(),
             canvas_add_open: self.canvas_add_open,
             canvas_bounds: &self.canvas_bounds,
             canvas_x_input: &self.canvas_x_input,
@@ -10800,7 +9691,9 @@ impl Render for Shell {
                             .flex_shrink_0()
                             .h_full()
                             .pl(px(8.))
-                            .child(mode_select(self.mode, self.mode_menu_open, cx, &shell)),
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(control_label("mode.studio")),
                     )
                     .child(
                         div()
@@ -10816,16 +9709,14 @@ impl Render for Shell {
                         window,
                         cx,
                         &self.tooltip,
-                        self.update_available,
                         self.theme,
                         &shell,
-                        self.avatar_menu_open,
-                        self.notifications_open,
-                        self.sidebar_open,
+                        sidebar_to > 0. || self.peek_sidebar,
                         self.panel_open,
+                        self.show_new_project_form || self.show_wristband_form,
                     )),
             )
-            .child(nav_bar(nav_bar_data, cx, &shell, &self.tooltip))
+            .child(nav_bar(nav_bar_data, cx, &shell))
             .child(
                 div()
                     .flex()
@@ -10835,16 +9726,18 @@ impl Render for Shell {
                     .child(
                         div()
                             .id("sidebar-pane")
+                            .test_support()
                             .h_full()
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .child(workspace_sidebar(
-                                self.section,
-                                self.mode,
-                                &self.projects,
-                                cx,
-                                &shell,
-                            ))
+                            .when(sidebar_to > 0., |this| {
+                                this.child(workspace_sidebar(
+                                    self.section,
+                                    &self.projects,
+                                    cx,
+                                    &shell,
+                                ))
+                            })
                             .with_animation(
                                 format!("sidebar-pane-width-{}", self.sidebar_epoch),
                                 Animation::new(Duration::from_millis(220))
@@ -10858,11 +9751,11 @@ impl Render for Shell {
                     .child(
                         div()
                             .id("panel-pane")
+                            .test_support()
                             .h_full()
                             .flex_shrink_0()
                             .overflow_hidden()
                             .child(workspace_panel(
-                                self.mode,
                                 self.show_new_project_form,
                                 &self.project_name_input,
                                 &self.project_description_input,
@@ -10880,7 +9773,7 @@ impl Render for Shell {
                                 self.material_open,
                                 self.wristband_error,
                                 &detail_project_name,
-                                self.panel_width,
+                                panel_width,
                                 cx,
                                 &shell,
                             ))
@@ -10929,32 +9822,29 @@ impl Render for Shell {
                     .with_priority(2),
                 )
             })
-            .when(self.peek_sidebar && !self.sidebar_open, |this| {
-                this.child(
-                    deferred(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(TITLE_BAR_H + NAV_BAR_H)
-                            .bottom(px(28.))
-                            .overflow_hidden()
-                            .child(workspace_sidebar(
-                                self.section,
-                                self.mode,
-                                &self.projects,
-                                cx,
-                                &shell,
-                            ))
-                            .with_animation(
-                                "peek-sidebar-slide",
-                                Animation::new(Duration::from_millis(180))
-                                    .with_easing(ease_out_quint()),
-                                |this, delta| this.w(px(256. * delta)),
-                            ),
+            .when(
+                self.peek_sidebar && (!self.sidebar_open || compact_form),
+                |this| {
+                    this.child(
+                        deferred(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(TITLE_BAR_H + NAV_BAR_H)
+                                .bottom(px(28.))
+                                .overflow_hidden()
+                                .child(workspace_sidebar(self.section, &self.projects, cx, &shell))
+                                .with_animation(
+                                    "peek-sidebar-slide",
+                                    Animation::new(Duration::from_millis(180))
+                                        .with_easing(ease_out_quint()),
+                                    |this, delta| this.w(px(256. * delta)),
+                                ),
+                        )
+                        .with_priority(3),
                     )
-                    .with_priority(3),
-                )
-            })
+                },
+            )
             .when(self.peek_panel && !self.panel_open, |this| {
                 this.child(
                     deferred(
@@ -10965,7 +9855,6 @@ impl Render for Shell {
                             .bottom(px(28.))
                             .overflow_hidden()
                             .child(workspace_panel(
-                                self.mode,
                                 self.show_new_project_form,
                                 &self.project_name_input,
                                 &self.project_description_input,
@@ -10983,7 +9872,7 @@ impl Render for Shell {
                                 self.material_open,
                                 self.wristband_error,
                                 &detail_project_name,
-                                self.panel_width,
+                                panel_width,
                                 cx,
                                 &shell,
                             ))
@@ -11004,7 +9893,7 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt};
     use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions};
     use kemxtri_host::state::AppState;
     use std::sync::{Arc, Mutex};
@@ -11025,6 +9914,22 @@ mod tests {
             generation: Default::default(),
             pending_files: Default::default(),
         })
+    }
+
+    fn test_band(service: &Service, project: &str, name: &str, quantity: u32) -> WristbandDto {
+        service
+            .create_wristband(
+                project,
+                WristbandInput {
+                    name: name.into(),
+                    category: "Day".into(),
+                    description: String::new(),
+                    material: "Tyvek".into(),
+                    quantity,
+                    security_cut: SecurityCutDto::Left,
+                },
+            )
+            .unwrap()
     }
 
     async fn operator_window(
@@ -11105,7 +10010,6 @@ mod tests {
         service.preview_data_file(csv).unwrap();
         service.import_data_file(&band.id, csv, true).unwrap();
         let (handle, shell) = operator_window(service.clone(), dir, 1700., cx).await;
-        shell.update(cx, |s, cx| s.set_mode(WorkspaceMode::Studio, cx));
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -11135,7 +10039,29 @@ mod tests {
                 "QR preset did not reach the canvas: {:?}",
                 shell.read(cx).canvas_error
             );
+            let draft = shell.read(cx).canvas_elements.clone();
             assert!(shell.read(cx).canvas_saved.is_empty());
+            window.click("nav-back", cx);
+            assert!(shell.read(cx).open_wristband.is_none());
+            window.click("nav-forward", cx);
+            assert_eq!(shell.read(cx).canvas_elements, draft);
+            window.click(("nav-crumb", 1usize), cx);
+            assert!(shell.read(cx).open_project.is_none());
+            let search = shell.read(cx).nav_search_input.clone();
+            window.focus(&search.focus_handle(cx), cx);
+            window.input("Friday", cx);
+            assert_eq!(search.read(cx).value().as_ref(), "Friday");
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.wait_for(handle, Duration::from_secs(3), |_, cx| {
+            shell.read(cx).open_wristband.as_ref() == Some(&band.id)
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(shell.read(cx).open_project.as_ref(), Some(&project.id));
+            assert_eq!(shell.read(cx).canvas_elements.len(), 1);
+            assert!(service.canvas_layout(&band.id).unwrap().elements.is_empty());
             window.click(("wizard-step", 3usize), cx);
             assert_eq!(shell.read(cx).wizard_step, WizardStep::Preview);
             assert_eq!(service.canvas_layout(&band.id).unwrap().elements.len(), 1);
@@ -11201,11 +10127,33 @@ mod tests {
                 .contains("sheet 3.pdf")
         }));
         shell.update(cx, |s, cx| s.go_back_nav(cx));
-        let band_button: SharedString = format!("detail-row-open-{}", band.id).into();
+        let project_button: SharedString = format!("projects-row-open-{}", project.id).into();
         cx.wait_for(handle, Duration::from_secs(1), |w, _| {
-            w.find(band_button.clone()).focused() == Some(true)
+            w.find(project_button.clone()).focused() == Some(true)
         })
         .await;
+        cx.update_window(handle, |_, w, cx| {
+            let row = w.find_by_label("History");
+            w.within(row.path()[row.path().len() - 2].clone())
+                .click("sidebar-item", cx);
+        })
+        .unwrap();
+        let runs = service.export_history().unwrap();
+        assert!(runs.len() >= 2);
+        let history_id = SharedString::from(format!("history-run-{}", runs[0].id));
+        cx.wait_for(handle, Duration::from_secs(5), |w, _| {
+            w.try_find(history_id.clone()).is_some()
+        })
+        .await;
+        cx.update_window(handle, |_, w, _| {
+            assert!(
+                w.find(history_id)
+                    .label()
+                    .unwrap()
+                    .contains("Gate · Friday")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -11217,9 +10165,22 @@ mod tests {
         let project = service
             .create_project("Gate".into(), String::new(), String::new())
             .unwrap();
+        let saved_band = test_band(&service, &project.id, "Original", 3);
+        service
+            .create_data(
+                &saved_band.id,
+                vec![ColumnInput {
+                    name: "Code".into(),
+                    kind: ColumnKindDto::Uid {
+                        prefix: String::new(),
+                        length: 8,
+                    },
+                }],
+                None,
+            )
+            .unwrap();
         let (handle, shell) = operator_window(service.clone(), dir, 1600., cx).await;
         shell.update(cx, |s, cx| {
-            s.set_mode(WorkspaceMode::Studio, cx);
             s.open_project(project.id.clone(), cx);
         });
         cx.update_window(handle, |_, w, cx| {
@@ -11234,20 +10195,23 @@ mod tests {
         })
         .await;
         assert!(file.is_file());
-        service
-            .create_wristband(
-                &project.id,
-                WristbandInput {
-                    name: "Later addition".into(),
-                    description: String::new(),
-                    category: "Day".into(),
-                    material: "Tyvek".into(),
-                    quantity: 1,
-                    security_cut: SecurityCutDto::Left,
-                },
-            )
-            .unwrap();
-        shell.update(cx, |s, cx| s.go_back_nav(cx));
+        let extra = test_band(&service, &project.id, "Later addition", 1);
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.refresh_overview();
+                s.open_wristband(saved_band.id.clone(), cx);
+                s.add_canvas_element("Code".into(), PresetDto::QrPanel, window, cx);
+                let draft = s.canvas_elements.clone();
+                assert_eq!(draft.len(), 1);
+                s.open_wristband(extra.id.clone(), cx);
+                assert!(s.canvas_elements.is_empty());
+                s.open_wristband(saved_band.id.clone(), cx);
+                assert_eq!(s.canvas_elements, draft);
+                s.open_section(SidebarSection::Projects, cx);
+                assert!(s.canvas_drafts.contains_key(&saved_band.id));
+            });
+        })
+        .unwrap();
         for confirm in [false, true] {
             cx.update_window(handle, |_, w, cx| {
                 w.render_frame(cx);
@@ -11266,10 +10230,10 @@ mod tests {
                 let ProjectTransfer::Review(_, info) = &s.project_transfer else {
                     unreachable!()
                 };
-                assert!(info.exists && info.wristbands == 0);
+                assert!(info.exists && info.wristbands == 1);
                 assert_eq!(info.existing_name.as_deref(), Some("Gate"));
             });
-            assert_eq!(service.list_wristbands(&project.id).unwrap().len(), 1);
+            assert_eq!(service.list_wristbands(&project.id).unwrap().len(), 2);
             cx.update_window(handle, |_, w, cx| {
                 w.click(
                     if confirm {
@@ -11286,7 +10250,8 @@ mod tests {
             })
             .await;
         }
-        assert!(service.list_wristbands(&project.id).unwrap().is_empty());
+        assert_eq!(service.list_wristbands(&project.id).unwrap().len(), 1);
+        assert!(shell.read_with(cx, |s, _| !s.canvas_drafts.contains_key(&saved_band.id)));
         shell.read_with(cx, |s, _| {
             assert!(matches!(
                 s.project_transfer,
@@ -11294,6 +10259,269 @@ mod tests {
             ));
             assert_eq!(s.open_project.as_ref(), Some(&project.id));
         });
+    }
+
+    #[gpui_kit::test]
+    async fn generator_validates_each_visible_field_before_writing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(test_state(dir.path()));
+        let project = service
+            .create_project("Tickets".into(), String::new(), String::new())
+            .unwrap();
+        let band = test_band(&service, &project.id, "Gate", 3);
+        let (handle, shell) = operator_window(service.clone(), dir.path(), 1400., cx).await;
+        shell.update(cx, |s, cx| s.open_wristband(band.id.clone(), cx));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(("wizard-step", 3usize), cx);
+            for step in 0..3usize {
+                assert!(w.try_find(("step-complete", step)).is_none());
+            }
+            assert_eq!(w.find("wristband-merge-run").disabled(), Some(true));
+            w.click(("wizard-step", 1usize), cx);
+            w.click("wristband-data-create-empty", cx);
+            let s = shell.read(cx);
+            let [name, length, digits, start] = [
+                &s.data_column_name_input,
+                &s.data_length_input,
+                &s.data_digits_input,
+                &s.data_start_input,
+            ]
+            .map(Clone::clone);
+            assert_eq!(
+                [&length, &digits, &start].map(|i| i.read(cx).value().to_string()),
+                ["8", "6", "1"]
+            );
+            name.update(cx, |i, cx| i.set_value("Code", w, cx));
+            for (field, key, value, kind) in [
+                (&length, "error.data.hexLength", "", DataCreateKind::Uid),
+                (&length, "error.data.hexLength", "11", DataCreateKind::Uid),
+                (
+                    &digits,
+                    "error.data.digits",
+                    "0",
+                    DataCreateKind::Sequential,
+                ),
+                (
+                    &start,
+                    "error.data.firstNumber",
+                    "12x",
+                    DataCreateKind::Sequential,
+                ),
+                (
+                    &start,
+                    "error.data.firstNumber",
+                    "1000000",
+                    DataCreateKind::Sequential,
+                ),
+            ] {
+                shell.update(cx, |s, cx| s.set_data_create_kind(kind, cx));
+                digits.update(cx, |i, cx| i.set_value("6", w, cx));
+                field.update(cx, |i, cx| i.set_value(value, w, cx));
+                w.render_frame(cx);
+                w.click("wristband-data-create-confirm", cx);
+                assert_eq!(shell.read(cx).generator_error, Some(key));
+                assert_eq!(
+                    w.find("generator-field-error").label(),
+                    Some(control_label(key).as_ref())
+                );
+                assert_eq!(field.read(cx).value().as_ref(), value);
+                assert!(field.focus_handle(cx).is_focused(w));
+                assert!(service.data(&band.id).unwrap().source.is_none());
+            }
+            start.update(cx, |i, cx| i.set_value("0", w, cx));
+            w.click("wristband-data-create-confirm", cx);
+            assert_eq!(
+                service.data_rows(&band.id, 0, 1).unwrap().rows[0].cells[0],
+                "000000"
+            );
+            w.click(("wizard-step", 3usize), cx);
+            assert!(w.try_find(("step-complete", 0usize)).is_none());
+            assert!(w.find(("step-complete", 1usize)).visible());
+            assert!(w.try_find(("step-complete", 2usize)).is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn delete_dialog_cancels_and_retries_only_failed_objects(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let service = Service::new(state.clone());
+        let one = service
+            .create_project("Friday".into(), String::new(), String::new())
+            .unwrap();
+        let two = service
+            .create_project("Saturday".into(), String::new(), String::new())
+            .unwrap();
+        let band = test_band(&service, &one.id, "VIP", 2);
+        let (handle, shell) = operator_window(service.clone(), dir.path(), 1250., cx).await;
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(SharedString::from(format!("projects-row-open-{}",one.id)), cx);
+            w.click(SharedString::from(format!("detail-row-check-{}",band.id)), cx);
+            w.click(SharedString::from(format!("detail-row-delete-{}",band.id)), cx);
+            assert!(w.has_active_dialog(cx));
+            assert!(w.find("ok").label().unwrap().contains("Delete wristband"));
+            w.click("cancel", cx);
+            assert_eq!(service.list_wristbands(&one.id).unwrap().len(), 1);
+            w.click("detail-delete", cx);
+            w.click("ok", cx);
+            assert!(service.list_wristbands(&one.id).unwrap().is_empty());
+            w.click("nav-back", cx);
+            w.click(SharedString::from(format!("projects-row-check-{}",one.id)), cx);
+            w.click(SharedString::from(format!("projects-row-check-{}",two.id)), cx);
+            w.click("projects-delete", cx);
+            assert!(w.find("ok").label().unwrap().contains("Delete projects"));
+            w.press("escape", cx);
+            assert_eq!(service.list_projects().unwrap().len(), 2);
+            state.db.lock().unwrap().execute_batch("CREATE TRIGGER fail_one BEFORE DELETE ON projects_projects WHEN OLD.name = 'Saturday' BEGIN SELECT RAISE(ABORT, 'busy'); END;").unwrap();
+            w.click("projects-delete", cx);
+            w.click("ok", cx);
+            assert_eq!(service.list_projects().unwrap().len(), 1);
+            let s = shell.read(cx);
+            assert_eq!(s.table_selected, HashSet::from([two.id.clone()]));
+            assert!(s.delete_failure.as_ref().unwrap().message.contains("Saturday"));
+            assert!(w.find("delete-error").visible());
+            state.db.lock().unwrap().execute_batch("DROP TRIGGER fail_one").unwrap();
+            w.click("projects-delete", cx);
+            w.click("ok", cx);
+            assert!(service.list_projects().unwrap().is_empty());
+            assert!(w.try_find("delete-error").is_none());
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn studio_navigation_registry_and_theme_are_keyboard_operable(cx: &mut TestAppContext) {
+        use gpui_kit::component::theme::{ThemeMode, oklch};
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(test_state(dir.path()));
+        let project = service
+            .create_project("Festival".into(), String::new(), String::new())
+            .unwrap();
+        let band = test_band(&service, &project.id, "Guest", 2);
+        service
+            .create_data(
+                &band.id,
+                vec![ColumnInput {
+                    name: "Code".into(),
+                    kind: ColumnKindDto::Uid {
+                        prefix: "VIP".into(),
+                        length: 8,
+                    },
+                }],
+                None,
+            )
+            .unwrap();
+        let code = service.data_rows(&band.id, 0, 1).unwrap().rows[0].cells[0].clone();
+        let (handle, shell) = operator_window(service, dir.path(), 1000., cx).await;
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let tree = w
+                .find_all_by_role(gpui_kit::Role::Tree)
+                .into_iter()
+                .find(|t| t.visible())
+                .unwrap();
+            for _ in 0..100 {
+                if w.find(tree.path().last().unwrap().clone()).focused() == Some(true) {
+                    break;
+                }
+                w.press("tab", cx);
+            }
+            let tree_id = tree.path().last().unwrap().clone();
+            assert_eq!(
+                w.find(tree_id).focused(),
+                Some(true),
+                "sidebar tree did not receive Tab focus"
+            );
+            w.press("home", cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+            assert_eq!(shell.read(cx).section, SidebarSection::CodeRegistry);
+            assert_eq!(w.find_by_label("Code Registry").selected(), Some(true));
+            w.click("registry-query", cx);
+            w.input(&code, cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        let id = SharedString::from(format!("issued-code-{code}"));
+        cx.wait_for(handle, Duration::from_secs(5), |w, _| {
+            w.try_find(id.clone()).is_some()
+        })
+        .await;
+        cx.update_window(handle, |_, w, cx| {
+            let label = w.find(id).label().unwrap().to_owned();
+            assert!(
+                label.contains("Active") && label.contains("Festival") && label.contains("Guest")
+            );
+            tab_to(w, "appearance-menu", cx);
+            w.press("enter", cx);
+            assert!(w.try_find_by_label("Dark").is_some());
+            w.press("escape", cx);
+        })
+        .unwrap();
+        cx.wait_for(handle, Duration::from_secs(2), |w, _| {
+            w.try_find_by_label("Dark").is_none()
+        })
+        .await;
+        for choice in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
+            cx.update_window(handle, |_, w, cx| w.click("appearance-menu", cx))
+                .unwrap();
+            cx.wait_for(handle, Duration::from_secs(2), |w, _| {
+                w.try_find_by_label(theme_label(choice).as_ref()).is_some()
+            })
+            .await;
+            cx.update_window(handle, |_, w, cx| {
+                let option = w.find_by_label(theme_label(choice).as_ref());
+                w.within("popup-menu")
+                    .click(option.path().last().unwrap().clone(), cx);
+                let dark = choice.is_dark(w.appearance());
+                assert_eq!(shell.read(cx).theme, choice);
+                assert_eq!(
+                    Settings::load(&dir.path().join("settings.json")).theme,
+                    choice
+                );
+                let t = cx.theme();
+                assert_eq!(t.mode == ThemeMode::Dark, dark);
+                assert_eq!(
+                    t.background,
+                    if dark {
+                        oklch(0.141, 0.005, 285.823)
+                    } else {
+                        oklch(1., 0., 0.)
+                    }
+                );
+                assert_eq!(
+                    t.sidebar,
+                    if dark {
+                        oklch(0.21, 0.006, 285.885)
+                    } else {
+                        oklch(0.985, 0., 0.)
+                    }
+                );
+                assert_eq!(t.popover, if dark { t.sidebar } else { t.background });
+                assert_eq!(t.input.a, if dark { 0.15 } else { 1. });
+                assert_eq!(t.radius_lg, px(10.));
+            })
+            .unwrap();
+            cx.wait_for(handle, Duration::from_secs(2), |w, _| {
+                w.try_find_by_label("Dark").is_none()
+            })
+            .await;
+        }
+        cx.update_window(handle, |_, w, cx| {
+            let row = w.find_by_label("Projects");
+            w.within(row.path()[row.path().len() - 2].clone())
+                .click("sidebar-item", cx);
+            tab_to(w, "projects-add", cx);
+            w.press("enter", cx);
+            assert!(shell.read(cx).show_new_project_form);
+            shell.update(cx, |s, cx| s.cancel_new_project(cx));
+            w.render_frame(cx);
+            assert_eq!(w.find("projects-add").focused(), Some(true));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -11313,9 +10541,7 @@ mod tests {
             assert!(!s.panel_open);
             assert_eq!(s.panel_width, PANEL_MAX_WIDTH);
             assert_eq!(s.section, SidebarSection::Projects);
-            assert_eq!(s.mode, WorkspaceMode::Team);
-            assert!(!s.mode_menu_open);
-            assert_eq!(s.status_context.as_ref(), "Team");
+            assert_eq!(s.status_context.as_ref(), "Projects");
         });
 
         cx.dispatch_keystroke(handle, gpui_kit::Keystroke::parse("ctrl-shift-e").unwrap());
@@ -11369,7 +10595,6 @@ mod tests {
         });
 
         let created_id = shell.read_with(cx, |s, _| s.projects[0].id.clone());
-        shell.update(cx, |s, cx| s.set_mode(WorkspaceMode::Studio, cx));
         shell.update(cx, |s, cx| s.open_project(created_id.clone(), cx));
         shell.read_with(cx, |s, _| assert!(s.open_project.is_some()));
 
@@ -11407,7 +10632,7 @@ mod tests {
             shell.update(cx, |s, cx| {
                 s.data_column_name_input
                     .update(cx, |state, cx| state.set_value("Code", window, cx));
-                s.create_data_from_form(cx);
+                s.create_data_from_form(window, cx);
             });
         })
         .unwrap();
@@ -11430,13 +10655,10 @@ mod tests {
         shell.update(cx, |s, cx| s.go_back_nav(cx));
         shell.read_with(cx, |s, _| assert!(s.open_project.is_none()));
 
-        // History never crosses a mode boundary: at the Studio
-        // list, further Back stays in Studio (it cannot return
-        // to the Team location the test started from).
+        // Projects is the first stop after startup.
         shell.update(cx, |s, cx| s.go_back_nav(cx));
         shell.read_with(cx, |s, _| {
             assert!(s.open_project.is_none());
-            assert_eq!(s.mode, WorkspaceMode::Studio);
             assert!(s.nav_back.is_empty());
         });
 
@@ -11499,8 +10721,7 @@ mod tests {
         shell.update(cx, |s, cx| s.toggle_sidebar(cx));
 
         shell.update(cx, |s, cx| {
-            s.toggle_mode_menu(cx);
-            s.set_mode(WorkspaceMode::Team, cx);
+            s.open_section(SidebarSection::History, cx);
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -11508,9 +10729,7 @@ mod tests {
         .unwrap();
 
         shell.read_with(cx, |s, _| {
-            assert_eq!(s.mode, WorkspaceMode::Team);
-            assert!(!s.mode_menu_open);
-            assert_eq!(s.status_context.as_ref(), "Team");
+            assert_eq!(s.status_context.as_ref(), "History");
         });
 
         shell.update(cx, |s, cx| {
@@ -11523,22 +10742,15 @@ mod tests {
 
         shell.read_with(cx, |s, _| {
             assert_eq!(s.section, SidebarSection::CodeRegistry);
-            assert_eq!(s.mode, WorkspaceMode::Studio);
             assert_eq!(s.status_context.as_ref(), "Code Registry");
         });
 
         shell.update(cx, |s, _cx| {
-            s.avatar_menu_open = true;
-            s.notifications_open = true;
-            s.mode_menu_open = true;
-            s.table_action_menu = Some("project-1".into());
+            s.table_columns_open = true;
         });
         shell.update(cx, |s, cx| s.dismiss_menus(cx));
         shell.read_with(cx, |s, _| {
-            assert!(!s.avatar_menu_open);
-            assert!(!s.notifications_open);
-            assert!(!s.mode_menu_open);
-            assert!(s.table_action_menu.is_none());
+            assert!(!s.table_columns_open);
         });
 
         shell.update(cx, |s, cx| {

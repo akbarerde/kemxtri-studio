@@ -2,6 +2,20 @@
 
 Kriteria produk dan urutan pelaksanaan ada di [PLAN.md](PLAN.md). Centang menandai pekerjaan yang sudah diperiksa.
 
+## Tindak lanjut audit UI/UX
+
+- [x] Draf QR tetap tersedia setelah Back, Forward, breadcrumb, pencarian, dan perpindahan gelang.
+- [x] Startup menuju Projects dan operator dapat memulai pekerjaan lewat keyboard.
+- [x] Centang Artwork, Data, dan Canvas mengikuti kondisi yang benar-benar tersimpan.
+- [x] Aksi buat/impor terlihat pada ukuran minimum dan form dapat digunakan tanpa memecah teks dashboard.
+- [x] Tema Nova bertahan melalui terang → gelap → terang pada permukaan utama, sidebar, popover, dan input.
+- [x] Default generator terlihat. Nilai yang keliru tetap di field dengan pesan dan fokus untuk memperbaikinya.
+- [x] Penghapusan proyek/gelang menunjukkan cakupan, mendukung batal, serta menyebut dan memilih kembali objek yang gagal.
+- [x] Setiap destinasi yang tampil berfungsi, menunjukkan pilihan aktif, dan dapat dijangkau dengan keyboard.
+- [x] Lulus tes regresi, pemeriksaan jendela Windows, format, Clippy, dan tes workspace.
+
+Pemeriksaan 11 Desember 2026 meluluskan `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, dan **62 tes** melalui `cargo test --workspace --locked -j 1`. Tujuh tes berada di crate aplikasi. Tes cetak ulang membandingkan raster lembar ketiga dengan raster PDF penggantinya. Ukuran jendela, warna terukur, dan hasil tiap skenario ada di [laporan verifikasi](UI-UX-AUDIT.md#hasil-verifikasi-perbaikan).
+
 ## Cetak dan kode
 
 - [x] Lindungi input ekspor pertama sampai transaksi pencatatan selesai.

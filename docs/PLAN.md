@@ -1,5 +1,15 @@
 # Rencana perbaikan KEMXTRI Studio
 
+## Tindak lanjut audit UI/UX
+
+Delapan temuan di [audit Windows](UI-UX-AUDIT.md) menjadi cakupan pekerjaan ini. Panduan visualnya adalah [Design System KEMXTRI](DESIGN.md). Verifikasi tiap temuan dicatat di [daftar tugas](TASKS.md).
+
+1. **Lindungi pekerjaan operator.** Simpan draf canvas per gelang selama sesi navigasi. Bersihkan draf saat layout disimpan, objek dihapus, atau proyek diganti lewat impor. Hitung centang langkah dari prasyarat cetak. Berikan default angka yang terlihat dan validasi field generator sebelum mengubah data.
+2. **Sederhanakan navigasi Studio.** Mulai di Projects. Tampilkan navigasi yang bisa dioperasikan melalui keyboard, penanda destinasi aktif, pilihan tema yang bekerja, serta isi Code Registry dan History dari database lokal. Gunakan ruang title bar untuk perintah yang dapat dijalankan.
+3. **Pulihkan ruang kerja dan tema.** Tempatkan buat/impor proyek di bagian atas. Sesuaikan ringkasan, sidebar, dan form terhadap ruang yang tersedia pada 1024 × 680 dan 1440 × 900. Terapkan kembali token Nova setelah pergantian tema, termasuk ketika mengikuti tampilan Windows.
+4. **Perjelas penghapusan.** Satukan jalur toolbar dan perintah baris melalui alert dialog dengan objek, cakupan, batal, dan konfirmasi. Pertahankan pilihan yang gagal agar dapat dicoba lagi.
+5. **Buktikan hasil.** Ulangi skenario audit melalui view produksi dengan data uji terisolasi, periksa layout dan tema pada jendela Windows, lalu jalankan format, Clippy, dan seluruh tes workspace, termasuk pembanding PDF cetak ulang.
+
 ## Hasil yang harus diperoleh operator
 
 Operator memulai dengan database baru, bekerja offline, dan mengelola sendiri artwork, tabel, file proyek `.kemxtri` serta backup penuh. File proyek memindahkan satu proyek antar-PC. Backup penuh memulihkan seluruh database dan aset milik operator.
