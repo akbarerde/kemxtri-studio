@@ -477,23 +477,18 @@ impl Console {
         title: impl Into<SharedString>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Hit {
+        self.action_target(self.hover_row(key), title, action)
+    }
+
+    fn hover_row(&self, key: impl Into<ElementId>) -> Hit {
         let key = key.into();
         let hover_key = key.clone();
         let hover_weak = self.this.clone();
         let hovered = self.hovered.as_ref() == Some(&key);
         let hover = self.p.fg;
-        let ring = self.p.accent;
-        let weak = self.this.clone();
-        let keyweak = weak.clone();
-        let action: Rc<Handler> = Rc::new(action);
-        let activate = action.clone();
         row()
             .id(key)
             .test_support()
-            .role(gpui_kit::Role::Button)
-            .aria_label(title.into())
-            .cursor_pointer()
-            .tab_stop(true)
             .on_hover(move |over, _, cx| {
                 let _ = hover_weak.update(cx, |s, cx| {
                     if *over {
@@ -506,7 +501,6 @@ impl Console {
                     cx.notify();
                 });
             })
-            .active(|b| b.opacity(0.78))
             .child(
                 div()
                     .absolute()
@@ -518,6 +512,25 @@ impl Console {
                         move |d, t| d.bg(hover.opacity((0.085 * t).clamp(0., 0.1))),
                     ),
             )
+    }
+
+    fn action_target(
+        &self,
+        target: Hit,
+        title: impl Into<SharedString>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Hit {
+        let ring = self.p.accent;
+        let weak = self.this.clone();
+        let keyweak = weak.clone();
+        let action: Rc<Handler> = Rc::new(action);
+        let activate = action.clone();
+        target
+            .role(gpui_kit::Role::Button)
+            .aria_label(title.into())
+            .cursor_pointer()
+            .tab_stop(true)
+            .active(|b| b.opacity(0.78))
             .focus_visible(move |d| d.border_1().border_color(ring))
             .on_key_down(move |ev, w, cx| {
                 if matches!(ev.keystroke.key.as_str(), "enter" | "space") {

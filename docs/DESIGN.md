@@ -76,7 +76,7 @@ Console dan Studio memakai Title Bar dan Status Bar selebar jendela. Di Console,
 | Elemen | Ukuran dan aturan |
 | --- | --- |
 | Title Bar Console | Tinggi 56 px seperti Studio. Area kiri 248 px memuat logo SVG setinggi 20 px dengan inset 20 px dan tombol sidebar 32 × 32 px di kanan. Ruang seret berada di tengah. Di kanan ada notifikasi, tema, Settings dan kontrol jendela. Minimize, Maximize atau Restore, dan Close masing-masing 32 × 32 px dengan jarak 4 px |
-| Sidebar Console | Lebar 248 px. Area menu dan kartu profil memiliki inset 12 px. Baris standar 32 px dan beberapa anak 28 px. Kartu profil setinggi 48 px berisi foto 32 px, nama, email dan tombol tiga titik vertikal. Settings, Get Help dan Search berada di atas kartu |
+| Sidebar Console | Lebar 248 px. Area menu dan kartu profil memiliki inset 12 px. Baris standar 32 px dan beberapa anak 28 px. Kartu profil setinggi 48 px berisi foto 32 px, nama, email dan tombol tiga titik vertikal. Sorotan saat penunjuk berada di atas kartu mencakup seluruh permukaan. Area identitas dan tombol menu 40 × 48 px memiliki fokus terpisah. Settings, Get Help dan Search berada di atas kartu |
 | Nav Bar Console | Tinggi 48 px di bawah Title Bar. Inset horizontal 12 px. Tombol Back, Forward, Up dan Refresh berjarak 12 px. Jalur halaman mengisi sisa ruang, diikuti celah 8 px dan Search di kanan |
 | Status Bar | Tinggi 32 px di Console dan 28 px di Studio. Padding horizontal 20 px. Ikon penyimpanan lokal dan konteks mode di kiri, versi aplikasi di kanan |
 | Konten | Umumnya padding 24 px. Judul dan subjudul membentuk blok 44 px dengan tinggi baris 24 dan 20 px, tanpa ikon dekoratif |

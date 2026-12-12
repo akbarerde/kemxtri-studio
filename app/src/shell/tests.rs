@@ -787,7 +787,14 @@ async fn both_modes_keep_panes_between_the_window_bars(cx: &mut TestAppContext) 
         let wordmark = w.find("console-wordmark").bounds();
         assert!(wordmark.bottom() <= title.bottom());
         assert!(title.contains(&w.find("notifications").bounds().center()));
-        let profile = w.find("marlow-profile").bounds();
+        let profile = w.find("profile-card").bounds();
+        let identity = w.find("marlow-profile").bounds();
+        let menu_button = w.find("profile-menu").bounds();
+        assert_eq!(identity.left(), profile.left());
+        assert_eq!(identity.right(), menu_button.left());
+        assert_eq!(menu_button.right(), profile.right());
+        assert_eq!(identity.size.height, profile.size.height);
+        assert_eq!(menu_button.size.height, profile.size.height);
         assert!(sidebar.contains(&profile.center()));
         assert_eq!(profile.size.height, px(48.));
         assert_eq!(sidebar.bottom() - profile.bottom(), px(12.));

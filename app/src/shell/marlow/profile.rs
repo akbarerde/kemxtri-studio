@@ -18,13 +18,12 @@ impl Console {
             )
     }
 
-    pub(super) fn profile_card(&self) -> Div {
+    pub(super) fn profile_card(&self) -> Hit {
         let menu = control_label("console.profile.menu");
-        row()
+        self.hover_row("profile-card")
             .w_full()
             .h_12()
             .flex_shrink_0()
-            .pr_1()
             .rounded(crate::theme::RADIUS)
             .bg(if self.overlay.as_deref() == Some("Profile") {
                 self.p.soft
@@ -32,8 +31,8 @@ impl Console {
                 self.p.card
             })
             .child(
-                self.hit(
-                    "marlow-profile",
+                self.action_target(
+                    row().id("marlow-profile").test_support(),
                     control_label("console.profile.open"),
                     |s, w, cx| {
                         if s.overlay.as_deref() == Some("Lanyard") {
@@ -50,12 +49,15 @@ impl Console {
                 .child(self.profile_identity()),
             )
             .child(
-                self.hit("profile-menu", menu, |s, w, cx| s.popup("Profile", w, cx))
-                    .size_8()
-                    .flex_shrink_0()
-                    .rounded(crate::theme::RADIUS)
-                    .justify_center()
-                    .child(icon("ellipsis-vertical", 16.)),
+                self.action_target(row().id("profile-menu").test_support(), menu, |s, w, cx| {
+                    s.popup("Profile", w, cx)
+                })
+                .w_10()
+                .h_full()
+                .flex_shrink_0()
+                .rounded(crate::theme::RADIUS)
+                .justify_center()
+                .child(icon("ellipsis-vertical", 16.)),
             )
     }
 
