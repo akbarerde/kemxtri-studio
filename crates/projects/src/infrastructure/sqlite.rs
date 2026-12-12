@@ -22,13 +22,13 @@ impl<'a> SqliteProjectRepository<'a> {
 }
 
 const PROJECT_SELECT: &str = "SELECT p.id, p.name, p.description, p.organizer, p.created_at_ms,
-        p.updated_at_ms,
-        (SELECT COUNT(*) FROM projects_wristbands w WHERE w.project_id = p.id)
+        p.updated_at_ms, p.archived,
+        (SELECT COUNT(*) FROM projects_wristbands w WHERE w.project_id = p.id AND w.archived = 0)
     FROM projects_projects p";
 
 const WRISTBAND_SELECT: &str = "SELECT w.id, w.project_id, w.name, w.category, w.quantity,
         w.security_cut, w.description, w.material, w.status, w.created_at_ms,
-        w.updated_at_ms, p.name
+        w.updated_at_ms, w.archived, p.name
     FROM projects_wristbands w JOIN projects_projects p ON p.id = w.project_id";
 
 impl From<rusqlite::Error> for RepoError {
@@ -103,6 +103,14 @@ impl ProjectRepository for SqliteProjectRepository<'_> {
             ],
         )?;
         Ok(())
+    }
+
+    fn set_project_archived(&self, id: ProjectId, archived: bool) -> Result<bool, RepoError> {
+        let updated = self.0.execute(
+            "UPDATE projects_projects SET archived = ?2 WHERE id = ?1",
+            params![id.to_string(), archived],
+        )?;
+        Ok(updated > 0)
     }
 
     fn delete_project(&self, id: ProjectId) -> Result<bool, RepoError> {
@@ -202,6 +210,14 @@ impl ProjectRepository for SqliteProjectRepository<'_> {
         Ok(())
     }
 
+    fn set_wristband_archived(&self, id: WristbandId, archived: bool) -> Result<bool, RepoError> {
+        let updated = self.0.execute(
+            "UPDATE projects_wristbands SET archived = ?2 WHERE id = ?1",
+            params![id.to_string(), archived],
+        )?;
+        Ok(updated > 0)
+    }
+
     fn delete_wristband(&self, id: WristbandId) -> Result<(), RepoError> {
         self.0.execute(
             "DELETE FROM projects_wristbands WHERE id = ?1",
@@ -268,7 +284,7 @@ impl ProjectRepository for SqliteProjectRepository<'_> {
         // Only domain-valid categories are offered as suggestions; landed
         // out-of-range values (import/restore copy rows verbatim) are dropped.
         let mut stmt = self.0.prepare(
-            "SELECT category FROM projects_wristbands ORDER BY updated_at_ms DESC, rowid DESC LIMIT 10000",
+            "SELECT category FROM projects_wristbands WHERE archived = 0 ORDER BY updated_at_ms DESC, rowid DESC LIMIT 10000",
         )?;
         let categories = stmt
             .query_map([], |r| r.get(0))?
@@ -283,9 +299,14 @@ impl ProjectRepository for SqliteProjectRepository<'_> {
         Ok(self.0.query_row(
             "SELECT
                 (SELECT COUNT(*) FROM projects_projects p
-                 WHERE EXISTS (SELECT 1 FROM projects_wristbands w
-                               WHERE w.project_id = p.id AND w.status <> 'exported')),
-                (SELECT COUNT(*) FROM projects_wristbands WHERE status = 'in_progress')",
+                 WHERE p.archived = 0 AND EXISTS (
+                     SELECT 1 FROM projects_wristbands w
+                     WHERE w.project_id = p.id AND w.archived = 0
+                       AND w.status <> 'exported')),
+                (SELECT COUNT(*) FROM projects_wristbands w
+                 JOIN projects_projects p ON p.id = w.project_id
+                 WHERE p.archived = 0 AND w.archived = 0
+                   AND w.status = 'in_progress')",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
@@ -300,6 +321,7 @@ struct RawProject {
     organizer: String,
     created_at_ms: i64,
     updated_at_ms: i64,
+    archived: bool,
     wristband_count: u32,
 }
 
@@ -312,7 +334,8 @@ impl RawProject {
             organizer: r.get(3)?,
             created_at_ms: r.get(4)?,
             updated_at_ms: r.get(5)?,
-            wristband_count: r.get(6)?,
+            archived: r.get(6)?,
+            wristband_count: r.get(7)?,
         })
     }
 
@@ -326,6 +349,7 @@ impl RawProject {
                 created_at_ms: self.created_at_ms,
                 updated_at_ms: self.updated_at_ms,
             },
+            archived: self.archived,
             wristband_count: self.wristband_count,
         })
     }
@@ -344,6 +368,7 @@ struct RawWristband {
     status: String,
     created_at_ms: i64,
     updated_at_ms: i64,
+    archived: bool,
     project_name: String,
 }
 
@@ -361,12 +386,14 @@ impl RawWristband {
             status: r.get(8)?,
             created_at_ms: r.get(9)?,
             updated_at_ms: r.get(10)?,
-            project_name: r.get(11)?,
+            archived: r.get(11)?,
+            project_name: r.get(12)?,
         })
     }
 
     fn into_row(self) -> Result<WristbandRow, RepoError> {
         Ok(WristbandRow {
+            archived: self.archived,
             wristband: Wristband {
                 id: parse_id(&self.id)?,
                 project_id: parse_id(&self.project_id)?,

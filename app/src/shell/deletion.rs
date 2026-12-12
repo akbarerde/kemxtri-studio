@@ -1,30 +1,12 @@
 use super::*;
-use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
+use gpui_kit::component::{
+    WindowExt as _,
+    dialog::{Cancel, Confirm, DialogEntrance, DialogFooter},
+};
 
 pub(super) struct DeleteFailure {
     pub(super) project: Option<String>,
     pub(super) message: String,
-}
-
-pub(super) fn row_delete(
-    kind: TableKind,
-    id: &str,
-    name: &str,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
-    let prefix = kind.prefix();
-    let shell = shell.clone();
-    let id = id.to_owned();
-    let label = control_label_with("delete.rowAction", "name", name);
-    Button::new(SharedString::from(format!("{prefix}-row-delete-{id}")))
-        .ghost()
-        .small()
-        .icon(CatalogIcon::Trash)
-        .accessibility_label(label.clone())
-        .tooltip(label)
-        .on_click(move |_, window, cx| {
-            shell.update(cx, |s, cx| s.request_delete(kind, Some(&id), window, cx))
-        })
 }
 
 impl Shell {
@@ -94,18 +76,47 @@ impl Shell {
             }
         };
         let shell = cx.entity();
+        let menu_focus = row.map(|id| match kind {
+            TableKind::Projects => project_menu_id(id),
+            TableKind::Wristbands => wristband_menu_id(id),
+        });
         let targets = Rc::new(targets);
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let shell = shell.clone();
             let targets = targets.clone();
             dialog
                 .confirm()
+                .entrance(DialogEntrance::Fade)
                 .centered()
                 .title(title.clone())
                 .description(control_label("delete.consequences"))
-                .ok_variant(ButtonVariant::Danger)
-                .ok_text(label.clone())
-                .cancel_text(control_label("common.cancel"))
+                .footer(
+                    DialogFooter::new()
+                        .child(dialog_action_button(
+                            Button::new("cancel").label(control_label("common.cancel")),
+                            "delete-cancel-focus",
+                            Cancel,
+                            window,
+                            cx,
+                        ))
+                        .child(dialog_action_button(
+                            Button::new("ok").danger().label(label.clone()),
+                            "delete-confirm-focus",
+                            Confirm { secondary: false },
+                            window,
+                            cx,
+                        )),
+                )
+                .when_some(menu_focus.clone(), |dialog, id| {
+                    let shell = shell.clone();
+                    dialog.on_cancel(move |_, _, cx| {
+                        shell.update(cx, |s, cx| {
+                            s.page_focus = Some(PageFocus::new(id.clone(), cx));
+                            cx.notify();
+                        });
+                        true
+                    })
+                })
                 .on_ok(move |_, _, cx| {
                     shell.update(cx, |s, cx| s.delete_targets(kind, &targets, cx));
                     true
@@ -142,7 +153,7 @@ impl Shell {
                 ));
             }
         }
-        self.refresh_overview();
+        self.reload_overview();
         let live: HashSet<_> = self.wristbands.iter().map(|w| &w.id).collect();
         self.canvas_drafts.retain(|id, _| live.contains(id));
         self.print_outcomes.retain(|id, _| live.contains(id));
@@ -163,10 +174,28 @@ impl Shell {
         }
         let project = match kind {
             TableKind::Projects => {
-                self.project_table.selected = failed;
+                let deleted = |id: &str| {
+                    targets.iter().any(|(target, _)| target == id) && !failed.contains(id)
+                };
+                self.project_table.selected.retain(|id| !deleted(id));
+                if matches!(&self.project_form, Some(ProjectForm::Edit(id)) if deleted(id)) {
+                    self.cancel_project_form(cx);
+                } else if targets.iter().any(|(id, _)| !failed.contains(id)) {
+                    self.focus_project_list(cx);
+                }
+                self.project_table.selected.extend(failed);
                 None
             }
             TableKind::Wristbands => {
+                if matches!(&self.wristband_form, Some(WristbandForm::Edit(id)) if targets.iter().any(|(target, _)| target == id) && !failed.contains(id))
+                {
+                    self.wristband_form = None;
+                    self.wristband_error = None;
+                    self.material_open = false;
+                    self.close_panel();
+                }
+                self.project_table.page = 0;
+                self.project_table.selected.clear();
                 self.wristband_table.selected = failed;
                 self.wristband_table.page = self
                     .wristband_table

@@ -167,8 +167,7 @@ impl Artwork {
 /// How artwork of another size goes on the wristband.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtworkFit {
-    /// Stretched onto exactly 225 × 20 mm (the artwork already is that size,
-    /// or an image of those proportions within 1%).
+    /// Stretched onto exactly 225 × 20 mm.
     Exact,
     /// Scaled proportionally to cover the wristband, centred, overflow cut.
     Fill,
@@ -190,9 +189,15 @@ pub(crate) fn placement(placed: &PlacedArtwork<'_>) -> (f64, f64, f64, f64) {
     let band_w = WRISTBAND_WIDTH * PT_PER_MM;
     let band_h = WRISTBAND_HEIGHT * PT_PER_MM;
     let (sx, sy) = match placed.fit {
-        // A PDF trim box is already 225 × 20 mm (± 0.01): placed unscaled,
-        // as the reference geometry was measured.
-        ArtworkFit::Exact if matches!(placed.artwork, Artwork::Pdf(_)) => (1.0, 1.0),
+        // Preserve unscaled placement for existing print jobs whose trim box
+        // already matches the strip within the import tolerance (0.01 mm).
+        ArtworkFit::Exact
+            if matches!(placed.artwork, Artwork::Pdf(_))
+                && (w - band_w).abs() <= 0.01 * PT_PER_MM
+                && (h - band_h).abs() <= 0.01 * PT_PER_MM =>
+        {
+            (1.0, 1.0)
+        }
         ArtworkFit::Exact => (band_w / w, band_h / h),
         ArtworkFit::Fill => {
             let s = (band_w / w).max(band_h / h);
@@ -234,6 +239,48 @@ pub fn inspect_image(bytes: &[u8]) -> Result<ImageFacts, EngineError> {
         });
     }
     Err(EngineError::UnsupportedArtwork)
+}
+
+/// The RGB value of pixel (`x_px`, `y_px`) of a PNG, decoded with the same
+/// normalization artwork uses. Alpha below opaque is blended onto white,
+/// the preview background. `None` when the bytes are not a readable PNG or
+/// the pixel is outside the image.
+pub fn sample_png_rgb(bytes: &[u8], x_px: u32, y_px: u32) -> Option<[u8; 3]> {
+    let image = decode_png(bytes).ok()?;
+    if x_px >= image.width_px || y_px >= image.height_px {
+        return None;
+    }
+    let ImageData::Raw {
+        samples,
+        components,
+        alpha,
+    } = &image.data
+    else {
+        return None;
+    };
+    let pixel = y_px as usize * image.width_px as usize + x_px as usize;
+    let index = pixel * *components as usize;
+    let rgb = match components {
+        1 => {
+            let g = samples.get(index).copied()?;
+            [g, g, g]
+        }
+        3 => [
+            *samples.get(index)?,
+            *samples.get(index + 1)?,
+            *samples.get(index + 2)?,
+        ],
+        _ => return None,
+    };
+    let alpha = alpha.as_ref().and_then(|alpha| alpha.get(pixel));
+    match alpha {
+        Some(&a) if a < 255 => {
+            let blend =
+                |v: u8| ((u16::from(v) * u16::from(a) + 255 * u16::from(255 - a)) / 255) as u8;
+            Some(rgb.map(blend))
+        }
+        _ => Some(rgb),
+    }
 }
 
 /// The most a PNG may take decoded (8-bit samples): a 5 MB file of one

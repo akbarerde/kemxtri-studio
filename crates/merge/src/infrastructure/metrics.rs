@@ -23,7 +23,13 @@ impl TextMetrics for EngineMetrics {
 
 pub(crate) fn face(font: Font) -> FontFace {
     match font {
-        Font::GeistMonoBold => FontFace::GeistMonoBold,
+        Font::Geist => FontFace::Geist,
         Font::GeistBold => FontFace::GeistBold,
+        Font::GeistItalic => FontFace::GeistItalic,
+        Font::GeistBoldItalic => FontFace::GeistBoldItalic,
+        Font::GeistMono => FontFace::GeistMono,
+        Font::GeistMonoBold => FontFace::GeistMonoBold,
+        Font::GeistMonoItalic => FontFace::GeistMonoItalic,
+        Font::GeistMonoBoldItalic => FontFace::GeistMonoBoldItalic,
     }
 }

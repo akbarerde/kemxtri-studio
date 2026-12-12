@@ -61,6 +61,7 @@ pub(crate) trait DatasetRepository {
         now_ms: i64,
     ) -> Result<(), String>;
     fn set_row_count(&self, wristband_id: &str, rows: u32, now_ms: i64) -> Result<(), String>;
+    fn update_row(&self, wristband_id: &str, no: u32, cells: &[String]) -> Result<(), String>;
     /// Adds rows numbered from `first_no`, in order.
     fn insert_rows(
         &self,

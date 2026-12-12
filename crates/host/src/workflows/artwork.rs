@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use kemxtri_artwork::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, Artworks};
+use kemxtri_artwork::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, ArtworkKindDto, Artworks};
 use kemxtri_dataset::{Datasets, DatasetsError, Locked};
 use kemxtri_kernel::clock::SystemClock;
 use kemxtri_kernel::message::Message;
@@ -11,7 +11,7 @@ use kemxtri_projects::Projects;
 
 use crate::error::CommandError;
 use crate::state::AppState;
-use crate::workflows::status;
+use crate::workflows::{preview, status};
 
 /// Reads the file at `path` after checking it exists and is at most 5 MB.
 /// Returns its base name and bytes.
@@ -49,13 +49,38 @@ fn ensure_unlocked(conn: &rusqlite::Connection, wristband_id: &str) -> Result<()
 /// Checks the PDF, PNG or JPG at `path` without importing it.
 pub fn inspect(state: &AppState, path: &str) -> Result<ArtworkFileDto, CommandError> {
     let (file_name, bytes) = read_file(path)?;
+    let info = {
+        let conn = state.lock_db()?;
+        Artworks::new(&conn, &SystemClock, &state.assets_dir).inspect(&file_name, &bytes)?
+    };
     state.remember_inspected(
         Path::new(path),
         AppState::hash_bytes(&bytes),
         bytes.len() as u64,
     );
-    let conn = state.lock_db()?;
-    Ok(Artworks::new(&conn, &SystemClock, &state.assets_dir).inspect(&file_name, &bytes)?)
+    Ok(info)
+}
+
+fn read_inspected(state: &AppState, path: &str) -> Result<(String, Vec<u8>), CommandError> {
+    let (file_name, bytes) = read_file(path)?;
+    state.verify_inspected(
+        Path::new(path),
+        &AppState::hash_bytes(&bytes),
+        bytes.len() as u64,
+    )?;
+    Ok((file_name, bytes))
+}
+
+/// Renders the inspected file using the same placement as the saved artwork.
+pub fn preview_file(
+    state: &AppState,
+    path: &str,
+    kind: ArtworkKindDto,
+    fit: ArtworkFitDto,
+    width_px: u32,
+) -> Result<preview::PreviewImage, CommandError> {
+    let (_, bytes) = read_inspected(state, path)?;
+    preview::render_artwork(Some((kind, fit, bytes)), width_px)
 }
 
 /// Imports the file at `path` as the artwork of `wristband_id`, replacing
@@ -66,12 +91,7 @@ pub fn import(
     path: &str,
     fit: Option<ArtworkFitDto>,
 ) -> Result<ArtworkDto, CommandError> {
-    let (file_name, bytes) = read_file(path)?;
-    state.verify_inspected(
-        Path::new(path),
-        &AppState::hash_bytes(&bytes),
-        bytes.len() as u64,
-    )?;
+    let (file_name, bytes) = read_inspected(state, path)?;
     let conn = state.lock_db()?;
     Projects::new(&conn, &SystemClock).get_wristband(wristband_id)?;
     ensure_unlocked(&conn, wristband_id)?;
@@ -85,7 +105,7 @@ pub fn import(
     Ok(artwork)
 }
 
-/// Switches a non-exact artwork between Fill and Fit.
+/// Switches the stored artwork placement.
 pub fn set_fit(
     state: &AppState,
     wristband_id: &str,

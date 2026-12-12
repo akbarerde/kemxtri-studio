@@ -13,7 +13,7 @@ mod domain;
 mod infrastructure;
 
 pub use application::dto::{
-    AlignDto, ColorDto, CutDto, ElementDto, ElementKindDto, FontDto, LayoutDto, PanelDto,
+    AlignDto, ColorDto, CutDto, ElementDto, ElementKindDto, FontDto, GuideDto, LayoutDto, PanelDto,
     QrCaptionDto, TextFitDto,
 };
 pub use application::{error::LayoutsError, facade::Layouts};
@@ -100,4 +100,60 @@ pub fn migrations() -> &'static [(u32, &'static str)] {
 pub fn portable_tables() -> &'static [PortableTable] {
     const TABLES: &[PortableTable] = &[PortableTable::by_wristband("merge_layouts")];
     TABLES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn representative_row_lands_on_the_sheet_the_plan_counts() {
+        // sheet_preview renders the sheet whose first row is
+        // (sheet - 1) * SLOTS_PER_SHEET + 1; the plan's sheet count and
+        // the slot rule share SLOTS_PER_SHEET, so that row is on the sheet.
+        for rows in 0..=200u32 {
+            let sheets = sheet_count(rows);
+            for sheet in 1..=sheets {
+                let first_row = (sheet - 1) * SLOTS_PER_SHEET + 1;
+                assert!(first_row <= rows, "rows {rows} sheet {sheet}");
+                assert_eq!((first_row - 1) / SLOTS_PER_SHEET, sheet - 1);
+                assert_eq!(
+                    slot(first_row - 1, CutDto::Left).x_mm,
+                    slot(0, CutDto::Left).x_mm
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn guides_must_sit_inside_the_wristband() {
+        assert!(
+            Layouts::validate_guides(&[
+                GuideDto {
+                    vertical: true,
+                    position_mm: 225.0,
+                },
+                GuideDto {
+                    vertical: false,
+                    position_mm: 20.0,
+                },
+            ])
+            .is_ok()
+        );
+        assert!(
+            Layouts::validate_guides(&[GuideDto {
+                vertical: true,
+                position_mm: 225.1,
+            }])
+            .is_err()
+        );
+        assert!(
+            Layouts::validate_guides(&[GuideDto {
+                vertical: false,
+                position_mm: -0.1,
+            }])
+            .is_err()
+        );
+        assert!(Layouts::validate_guides(&[]).is_ok());
+    }
 }

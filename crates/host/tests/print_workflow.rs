@@ -7,10 +7,12 @@ use kemxtri_engine::inspect::inspect_pdf;
 use kemxtri_engine::raster::{HayroRasterizer, Rasterizer};
 use kemxtri_engine::wristband::{WristbandScene, render_wristband_pdf};
 use kemxtri_export::ScopeDto;
-use kemxtri_host::db::{all_migrations, migrate, open_database};
+use kemxtri_host::db::{all_migrations, applied_migrations, migrate, open_database};
 use kemxtri_host::error::{CommandError, ParamDto};
 use kemxtri_host::state::AppState;
-use kemxtri_host::workflows::{artwork, backup, canvas, dataset, generate, project_file};
+use kemxtri_host::workflows::{
+    artwork, backup, canvas, dashboard, dataset, generate, history, project_file,
+};
 use kemxtri_kernel::clock::SystemClock;
 use kemxtri_projects::{ProjectInput, Projects, SecurityCutDto, WristbandInput};
 
@@ -156,6 +158,238 @@ fn check_third_sheet(
 }
 
 #[test]
+fn legacy_projects_open_unarchived_and_can_be_archived_and_restored() {
+    use kemxtri_project_file::{APP_NAME, DB_ENTRY, MANIFEST, Manifest, ManifestProject};
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source_path = root.join("legacy");
+    let source = new_studio(&source_path);
+    let (project, band) = project_and_band(&source);
+    import_csv(&source, &band, "000123,!Admission").unwrap();
+    let elements =
+        canvas::presets(&source, &band, canvas::PresetDto::QrPanel, "Code", false).unwrap();
+    canvas::save(&source, &band, elements).unwrap();
+    // The backup is taken from the current schema (a running app migrates
+    // its database at startup, before any backup); the portable file below
+    // is the one built from the stripped legacy database.
+    let backup = root.join("legacy.zip");
+    backup::backup_now(&source, &backup).unwrap();
+    let mut modules = all_migrations();
+    modules
+        .iter_mut()
+        .find(|m| m.module == "projects")
+        .unwrap()
+        .steps = &kemxtri_projects::migrations()[..3];
+    let schema = {
+        let mut conn = source.lock_db().unwrap();
+        conn.execute_batch(
+            "ALTER TABLE projects_projects DROP COLUMN archived;
+             ALTER TABLE projects_wristbands DROP COLUMN archived;
+             DELETE FROM schema_migrations WHERE module = 'projects' AND version IN (4, 5);",
+        )
+        .unwrap();
+        assert!(
+            migrate(&mut conn, &modules, &SystemClock)
+                .unwrap()
+                .is_empty()
+        );
+        applied_migrations(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.module, m.version))
+            .collect()
+    };
+    drop(source);
+
+    let portable = root.join("legacy.kemxtri");
+    let mut zip = ZipWriter::new(fs::File::create(&portable).unwrap());
+    zip.start_file(MANIFEST, SimpleFileOptions::default())
+        .unwrap();
+    serde_json::to_writer(
+        &mut zip,
+        &Manifest {
+            app: APP_NAME.into(),
+            version: "legacy".into(),
+            created_at_ms: 0,
+            schema,
+            project: ManifestProject {
+                id: project.clone(),
+                name: "Friday".into(),
+            },
+            wristbands: 1,
+        },
+    )
+    .unwrap();
+    zip.start_file(DB_ENTRY, SimpleFileOptions::default())
+        .unwrap();
+    std::io::copy(
+        &mut fs::File::open(source_path.join("kemxtri.db")).unwrap(),
+        &mut zip,
+    )
+    .unwrap();
+    drop(zip.finish().unwrap());
+
+    let imported = new_studio(&root.join("imported"));
+    project_file::inspect(&imported, &portable).unwrap();
+    project_file::import(&imported, &portable, false).unwrap();
+    let restored = new_studio(&root.join("restored"));
+    backup::inspect(&restored, &backup).unwrap();
+    backup::restore(&restored, &backup).unwrap();
+    let migrated = new_studio(&source_path);
+    for state in [&migrated, &imported, &restored] {
+        let before = dashboard::overview(state, 0).unwrap();
+        assert_eq!(
+            (
+                before.total_projects,
+                before.active_projects,
+                before.wristbands_in_progress
+            ),
+            (1, 1, 1)
+        );
+        let conn = state.lock_db().unwrap();
+        let projects = Projects::new(&conn, &SystemClock);
+        let project = projects.get_project(&project).unwrap();
+        assert!(!project.archived);
+        assert_eq!(project.wristband_count, 1);
+        assert_eq!(
+            projects.get_wristband(&band).unwrap().project_id,
+            project.id
+        );
+        assert!(!projects.get_wristband(&band).unwrap().archived);
+        drop(conn);
+        assert_eq!(issued(state, &band), ["000123"]);
+    }
+
+    {
+        let conn = migrated.lock_db().unwrap();
+        let projects = Projects::new(&conn, &SystemClock);
+        projects.set_project_archived(&project, true).unwrap();
+        projects.set_project_archived(&project, true).unwrap();
+        let edited = projects
+            .update_project(
+                &project,
+                ProjectInput {
+                    name: "Saturday".into(),
+                    description: "Main event".into(),
+                    organizer: "Staff".into(),
+                },
+            )
+            .unwrap();
+        assert!(edited.archived);
+    }
+    drop(migrated);
+    let migrated = new_studio(&source_path);
+    let archived = dashboard::overview(&migrated, 0).unwrap();
+    assert_eq!(
+        (
+            archived.total_projects,
+            archived.active_projects,
+            archived.wristbands_in_progress,
+            archived.codes_issued
+        ),
+        (1, 0, 0, 1)
+    );
+    {
+        let conn = migrated.lock_db().unwrap();
+        let projects = Projects::new(&conn, &SystemClock);
+        let listed = projects.list_projects().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (
+                listed[0].name.as_str(),
+                listed[0].description.as_str(),
+                listed[0].organizer.as_str()
+            ),
+            ("Saturday", "Main event", "Staff")
+        );
+        assert!(listed[0].archived);
+        projects.set_project_archived(&project, false).unwrap();
+        assert!(!projects.get_project(&project).unwrap().archived);
+    }
+    let active = dashboard::overview(&migrated, 0).unwrap();
+    assert_eq!(
+        (active.active_projects, active.wristbands_in_progress),
+        (1, 1)
+    );
+    assert_eq!(issued(&migrated, &band), ["000123"]);
+}
+
+#[test]
+fn wristband_archive_mirrors_project_archive() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = new_studio(temp.path());
+    let (project_id, band) = project_and_band(&state);
+    {
+        let mut conn = state.lock_db().unwrap();
+        conn.execute_batch(
+            "ALTER TABLE projects_wristbands DROP COLUMN archived;
+             DELETE FROM schema_migrations WHERE module = 'projects' AND version = 5;",
+        )
+        .unwrap();
+        let applied = migrate(&mut conn, &all_migrations(), &SystemClock).unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].module, "projects");
+        assert_eq!(applied[0].version, 5);
+    }
+    {
+        let conn = state.lock_db().unwrap();
+        let projects = Projects::new(&conn, &SystemClock);
+        assert!(!projects.get_wristband(&band).unwrap().archived);
+        projects.set_wristband_archived(&band, true).unwrap();
+        projects.set_wristband_archived(&band, true).unwrap();
+        assert!(projects.get_wristband(&band).unwrap().archived);
+        assert_eq!(
+            projects.get_project(&project_id).unwrap().wristband_count,
+            0
+        );
+        let edited = projects
+            .update_wristband(
+                &band,
+                WristbandInput {
+                    name: "Admission updated".into(),
+                    description: "Gate A".into(),
+                    category: "Day".into(),
+                    material: "Tyvek".into(),
+                    quantity: 2,
+                    security_cut: SecurityCutDto::Left,
+                },
+            )
+            .unwrap();
+        assert!(edited.archived);
+        assert_eq!(edited.name, "Admission updated");
+    }
+    let archived = dashboard::overview(&state, 0).unwrap();
+    assert_eq!(
+        (archived.active_projects, archived.wristbands_in_progress),
+        (0, 0)
+    );
+    assert!(archived.material_days.is_empty());
+    {
+        let conn = state.lock_db().unwrap();
+        let projects = Projects::new(&conn, &SystemClock);
+        assert_eq!(
+            projects.list_wristbands(Some(&project_id)).unwrap().len(),
+            1
+        );
+        projects.set_wristband_archived(&band, false).unwrap();
+        assert!(!projects.get_wristband(&band).unwrap().archived);
+        assert_eq!(
+            projects.get_project(&project_id).unwrap().wristband_count,
+            1
+        );
+    }
+    let active = dashboard::overview(&state, 0).unwrap();
+    assert_eq!(
+        (active.active_projects, active.wristbands_in_progress),
+        (1, 1)
+    );
+    assert_eq!(active.material_days.len(), 1);
+}
+
+#[test]
 fn sheet_three_is_identical_after_print_transfer_and_full_restore() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -185,6 +419,13 @@ fn sheet_three_is_identical_after_print_transfer_and_full_restore() {
     assert_eq!(inspect_pdf(&batch).unwrap().page_count, 3);
     let original = HayroRasterizer.render_png(&batch, 2, 1200).unwrap().png;
     assert!(original != HayroRasterizer.render_png(&batch, 1, 1200).unwrap().png);
+    let runs = history::export_history(&source).unwrap();
+    let registry = history::search_codes(&source, "000123").unwrap();
+    Projects::new(&source.lock_db().unwrap(), &SystemClock)
+        .set_project_archived(&project, true)
+        .unwrap();
+    assert_eq!(history::export_history(&source).unwrap(), runs);
+    assert_eq!(history::search_codes(&source, "000123").unwrap(), registry);
     check_third_sheet(&source, &band, &root.join("reprint"), &original, &codes);
 
     let portable = root.join("Friday.kemxtri");
@@ -223,6 +464,14 @@ fn sheet_three_is_identical_after_print_transfer_and_full_restore() {
         &original,
         &codes,
     );
+    for state in [&moved, &restored] {
+        assert!(
+            Projects::new(&state.lock_db().unwrap(), &SystemClock)
+                .get_project(&project)
+                .unwrap()
+                .archived
+        );
+    }
 }
 
 #[test]

@@ -50,8 +50,61 @@ const MAX_COLUMN_LEN: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Font {
-    GeistMonoBold,
+    Geist,
     GeistBold,
+    GeistItalic,
+    GeistBoldItalic,
+    GeistMono,
+    GeistMonoBold,
+    GeistMonoItalic,
+    GeistMonoBoldItalic,
+}
+
+impl Font {
+    /// Whether the face is the monospace family.
+    pub(crate) fn is_mono(self) -> bool {
+        matches!(
+            self,
+            Self::GeistMono
+                | Self::GeistMonoBold
+                | Self::GeistMonoItalic
+                | Self::GeistMonoBoldItalic
+        )
+    }
+
+    pub(crate) fn is_bold(self) -> bool {
+        matches!(
+            self,
+            Self::GeistBold
+                | Self::GeistBoldItalic
+                | Self::GeistMonoBold
+                | Self::GeistMonoBoldItalic
+        )
+    }
+
+    pub(crate) fn is_italic(self) -> bool {
+        matches!(
+            self,
+            Self::GeistItalic
+                | Self::GeistBoldItalic
+                | Self::GeistMonoItalic
+                | Self::GeistMonoBoldItalic
+        )
+    }
+
+    /// The face for a family and style combination.
+    pub(crate) fn styled(mono: bool, bold: bool, italic: bool) -> Self {
+        match (mono, bold, italic) {
+            (false, false, false) => Self::Geist,
+            (false, true, false) => Self::GeistBold,
+            (false, false, true) => Self::GeistItalic,
+            (false, true, true) => Self::GeistBoldItalic,
+            (true, false, false) => Self::GeistMono,
+            (true, true, false) => Self::GeistMonoBold,
+            (true, false, true) => Self::GeistMonoItalic,
+            (true, true, true) => Self::GeistMonoBoldItalic,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +127,7 @@ pub(crate) enum Kind {
         size_pt: f64,
         align: Align,
         fit: Option<TextFit>,
+        underline: bool,
     },
     /// A square: `width` = `height` = the size.
     Qr { caption: Option<QrCaption> },
@@ -88,6 +142,7 @@ pub(crate) struct QrCaption {
     pub(crate) size_pt: f64,
     pub(crate) font: Font,
     pub(crate) align: Align,
+    pub(crate) underline: bool,
 }
 
 /// CMYK percentages, 0 to 100.

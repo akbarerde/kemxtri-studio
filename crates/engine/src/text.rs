@@ -7,7 +7,10 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-use crate::assets::{GEIST_BOLD, GEIST_MONO_BOLD};
+use crate::assets::{
+    GEIST_BOLD, GEIST_BOLD_ITALIC, GEIST_ITALIC, GEIST_MONO_BOLD, GEIST_MONO_BOLD_ITALIC,
+    GEIST_MONO_ITALIC, GEIST_MONO_REGULAR, GEIST_REGULAR,
+};
 use crate::element::PathOp;
 use crate::error::EngineError;
 
@@ -17,8 +20,14 @@ const MM_PER_PT: f64 = 25.4 / 72.0;
 /// A bundled typeface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontFace {
-    GeistMonoBold,
+    Geist,
     GeistBold,
+    GeistItalic,
+    GeistBoldItalic,
+    GeistMono,
+    GeistMonoBold,
+    GeistMonoItalic,
+    GeistMonoBoldItalic,
 }
 
 /// A bundled font, parsed once.
@@ -26,16 +35,37 @@ pub struct Font {
     font: FontRef<'static>,
     units_per_em: f64,
     cap_height: f64,
+    /// Underline decoration in font units: (offset from the baseline,
+    /// thickness). The offset is negative (below the baseline, y up).
+    underline: Option<(f64, f64)>,
 }
 
 impl Font {
     /// The font of `face`.
     pub fn get(face: FontFace) -> &'static Font {
-        static MONO: OnceLock<Font> = OnceLock::new();
-        static BOLD: OnceLock<Font> = OnceLock::new();
+        static F_GEIST: OnceLock<Font> = OnceLock::new();
+        static F_GEIST_BOLD: OnceLock<Font> = OnceLock::new();
+        static F_GEIST_ITALIC: OnceLock<Font> = OnceLock::new();
+        static F_GEIST_BOLD_ITALIC: OnceLock<Font> = OnceLock::new();
+        static F_MONO: OnceLock<Font> = OnceLock::new();
+        static F_MONO_BOLD: OnceLock<Font> = OnceLock::new();
+        static F_MONO_ITALIC: OnceLock<Font> = OnceLock::new();
+        static F_MONO_BOLD_ITALIC: OnceLock<Font> = OnceLock::new();
         match face {
-            FontFace::GeistMonoBold => MONO.get_or_init(|| Font::load(GEIST_MONO_BOLD)),
-            FontFace::GeistBold => BOLD.get_or_init(|| Font::load(GEIST_BOLD)),
+            FontFace::Geist => F_GEIST.get_or_init(|| Font::load(GEIST_REGULAR)),
+            FontFace::GeistBold => F_GEIST_BOLD.get_or_init(|| Font::load(GEIST_BOLD)),
+            FontFace::GeistItalic => F_GEIST_ITALIC.get_or_init(|| Font::load(GEIST_ITALIC)),
+            FontFace::GeistBoldItalic => {
+                F_GEIST_BOLD_ITALIC.get_or_init(|| Font::load(GEIST_BOLD_ITALIC))
+            }
+            FontFace::GeistMono => F_MONO.get_or_init(|| Font::load(GEIST_MONO_REGULAR)),
+            FontFace::GeistMonoBold => F_MONO_BOLD.get_or_init(|| Font::load(GEIST_MONO_BOLD)),
+            FontFace::GeistMonoItalic => {
+                F_MONO_ITALIC.get_or_init(|| Font::load(GEIST_MONO_ITALIC))
+            }
+            FontFace::GeistMonoBoldItalic => {
+                F_MONO_BOLD_ITALIC.get_or_init(|| Font::load(GEIST_MONO_BOLD_ITALIC))
+            }
         }
     }
 
@@ -45,7 +75,27 @@ impl Font {
         Font {
             units_per_em: f64::from(metrics.units_per_em),
             cap_height: f64::from(metrics.cap_height.expect("bundled font has a cap height")),
+            underline: metrics
+                .underline
+                .map(|d| (f64::from(d.offset), f64::from(d.thickness))),
             font,
+        }
+    }
+
+    /// The underline decoration at `size_pt`, in mm: (offset from the
+    /// baseline, thickness). The offset is negative, below the baseline in
+    /// the font's y-up space. Faces without `post` underline metrics fall
+    /// back to proportions of the cap height this font was loaded with.
+    pub fn underline_mm(&self, size_pt: f64) -> (f64, f64) {
+        let scale = self.scale_mm(size_pt);
+        match self.underline {
+            Some((offset, thickness)) if offset != 0.0 && thickness > 0.0 => {
+                (offset * scale, thickness * scale)
+            }
+            _ => {
+                let cap = self.cap_height_mm(size_pt);
+                (-cap * 0.22, cap * 0.08)
+            }
         }
     }
 

@@ -309,6 +309,7 @@ impl NumberLayer {
             size_pt: self.size_pt,
             align: TextAlign::Center,
             fit: TextFit::Advance,
+            underline: false,
         };
         Ok(element(self.rect, content, cmyk(self.rgb), None))
     }
@@ -408,9 +409,23 @@ fn normalize_prefix(prefix: &mut str) -> Result<(), DesignError> {
     Ok(())
 }
 
-fn print_contrast(ink: [f32; 4]) -> Result<f64, DesignError> {
-    static TO_SRGB: OnceLock<Option<Arc<TransformF32Executor>>> = OnceLock::new();
-    let transform = TO_SRGB
+/// Soft-proof a canvas swatch with the same ICC profile and intent as the PDF preview.
+pub fn preview_rgb(color: crate::ColorDto) -> Result<[f32; 3], DesignError> {
+    static PREVIEW: OnceLock<Option<Arc<TransformF32Executor>>> = OnceLock::new();
+    let transform = print_transform(&PREVIEW, RenderingIntent::Perceptual)?;
+    let ink = [color.c, color.m, color.y, color.k].map(|v| (v / 100.) as f32);
+    let mut rgb = [0.; 3];
+    transform
+        .transform(&ink, &mut rgb)
+        .map_err(|_| DesignError::PrintColorProfile)?;
+    Ok(rgb.map(|v| v.clamp(0., 1.)))
+}
+
+fn print_transform(
+    cache: &OnceLock<Option<Arc<TransformF32Executor>>>,
+    rendering_intent: RenderingIntent,
+) -> Result<&Arc<TransformF32Executor>, DesignError> {
+    cache
         .get_or_init(|| {
             ColorProfile::new_from_slice(JAPAN_COLOR_2001_COATED)
                 .ok()?
@@ -419,14 +434,19 @@ fn print_contrast(ink: [f32; 4]) -> Result<f64, DesignError> {
                     &ColorProfile::new_srgb(),
                     Layout::Rgb,
                     TransformOptions {
-                        rendering_intent: RenderingIntent::RelativeColorimetric,
+                        rendering_intent,
                         ..Default::default()
                     },
                 )
                 .ok()
         })
         .as_ref()
-        .ok_or(DesignError::PrintColorProfile)?;
+        .ok_or(DesignError::PrintColorProfile)
+}
+
+fn print_contrast(ink: [f32; 4]) -> Result<f64, DesignError> {
+    static TO_SRGB: OnceLock<Option<Arc<TransformF32Executor>>> = OnceLock::new();
+    let transform = print_transform(&TO_SRGB, RenderingIntent::RelativeColorimetric)?;
     let mut ink_rgb = [0.0; 3];
     let mut panel_rgb = [0.0; 3];
     transform

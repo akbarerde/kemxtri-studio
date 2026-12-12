@@ -194,6 +194,7 @@ fn label_at(value: &str, x_mm: f64, y_mm: f64, size_pt: f64) -> Element<'_> {
             font: FontFace::GeistMonoBold,
             align: TextAlign::Left,
             fit: TextFit::Advance,
+            underline: false,
         },
         x_mm,
         y_mm,

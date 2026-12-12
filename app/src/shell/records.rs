@@ -46,24 +46,28 @@ impl Records {
         self.section = section;
         self.data = None;
         self.page = 0;
-        if section == SidebarSection::Projects {
+        if !matches!(
+            section,
+            SidebarSection::CodeRegistry | SidebarSection::History
+        ) {
             return;
         }
         self.query = self.input.read(cx).value().trim().to_owned();
         let service = self.service.clone();
         let query = self.query.clone();
+        let history = section == SidebarSection::History;
         self.load = Some(cx.spawn(async move |this, cx| {
             let data = cx
                 .background_executor()
                 .spawn(async move {
-                    match section {
-                        SidebarSection::History => service.export_history().map(Data::History),
-                        SidebarSection::CodeRegistry => service.code_totals().and_then(|totals| {
+                    if history {
+                        service.export_history().map(Data::History)
+                    } else {
+                        service.code_totals().and_then(|totals| {
                             service
                                 .search_codes(&query)
                                 .map(|found| Data::Registry(totals, found))
-                        }),
-                        SidebarSection::Projects => unreachable!(),
+                        })
                     }
                 })
                 .await
@@ -86,19 +90,22 @@ fn record(id: String, primary: String, detail: String, cx: &App) -> impl IntoEle
         .aria_label(SharedString::from(format!("{primary} · {detail}")))
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .py(px(8.))
+        .gap_1()
+        .py_2()
         .border_b_1()
         .border_color(cx.theme().border)
         .child(
             div()
                 .text_sm()
+                .line_height(rems(1.25))
                 .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().foreground)
                 .child(primary),
         )
         .child(
             div()
                 .text_sm()
+                .line_height(rems(1.25))
                 .text_color(cx.theme().muted_foreground)
                 .child(detail),
         )
@@ -114,31 +121,45 @@ impl Render for Records {
             .overflow_y_scroll()
             .child(
                 div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(control_label(self.section.title_key())),
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .id("records-title")
+                            .test_support()
+                            .text_xl()
+                            .line_height(rems(1.75))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(control_label(self.section.title_key())),
+                    )
+                    .child(
+                        div()
+                            .id("records-subtitle")
+                            .test_support()
+                            .text_sm()
+                            .line_height(rems(1.25))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(control_label(self.section.description_key())),
+                    ),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(control_label(self.section.description_key())),
-            )
-            .p(px(24.))
+            .p_6()
             .flex()
             .flex_col()
-            .gap(px(12.));
+            .gap_4();
         if self.section == SidebarSection::CodeRegistry {
             page = page.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap_2()
                     .child(div().id("registry-query").test_support().flex_1().child(
                         Input::new(&self.input).aria_label(control_label("registry.search")),
                     ))
                     .child(
                         Button::new("registry-search")
+                            .cursor_pointer()
                             .outline()
                             .label(control_label("registry.search"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -153,6 +174,7 @@ impl Render for Records {
                 .child(div().text_color(cx.theme().danger).child(error.clone()))
                 .child(
                     Button::new("records-retry")
+                        .cursor_pointer()
                         .outline()
                         .label(control_label("common.retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.open(this.section, cx))),
@@ -240,12 +262,13 @@ impl Render for Records {
                     p.child(
                         div()
                             .flex()
-                            .gap(px(8.))
+                            .gap_2()
                             .child(
                                 Button::new("runs-previous")
                                     .outline()
                                     .label(control_label("table.previousPage"))
                                     .disabled(self.page == 0)
+                                    .when(self.page > 0, |button| button.cursor_pointer())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.page = this.page.saturating_sub(1);
                                         cx.notify();
@@ -256,6 +279,10 @@ impl Render for Records {
                                     .outline()
                                     .label(control_label("table.nextPage"))
                                     .disabled(self.page + 1 >= runs.len().div_ceil(PAGE_SIZE))
+                                    .when(
+                                        self.page + 1 < runs.len().div_ceil(PAGE_SIZE),
+                                        |button| button.cursor_pointer(),
+                                    )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.page += 1;
                                         cx.notify();

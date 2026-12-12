@@ -21,6 +21,8 @@ pub struct ProjectDto {
     pub name: String,
     pub description: String,
     pub organizer: String,
+    #[serde(default)]
+    pub archived: bool,
     pub wristband_count: u32,
     pub created_at_ms: f64,
     pub updated_at_ms: f64,
@@ -69,6 +71,8 @@ pub struct WristbandDto {
     pub material: String,
     pub quantity: u32,
     pub security_cut: SecurityCutDto,
+    #[serde(default)]
+    pub archived: bool,
     pub status: WristbandStatusDto,
     pub created_at_ms: f64,
     pub updated_at_ms: f64,
@@ -78,8 +82,8 @@ pub struct WristbandDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectsOverview {
-    /// Projects with no wristbands, or with at least one not yet exported.
+    /// Unarchived projects with at least one wristband not yet exported.
     pub active_projects: u32,
-    /// Wristbands whose status is `in_progress`.
+    /// Wristbands in progress in unarchived projects.
     pub wristbands_in_progress: u32,
 }

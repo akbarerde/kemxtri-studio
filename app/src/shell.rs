@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::base::{Placement, TestSupportExt as _, TooltipOverlay, TooltipRequest};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 
 mod artwork;
 mod canvas;
@@ -28,10 +28,12 @@ use gpui_kit::component::button::{
 };
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{
     Input, InputEvent, InputGroup, InputState, Textarea, TextareaState,
 };
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, status_bar::StatusBar, tooltip::Tooltip,
@@ -39,12 +41,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, Bounds, Context, CursorStyle, ElementId,
-    Entity, ExternalPaths, Focusable as _, FontWeight, Hsla, Image, ImageFormat, ImageSource,
-    InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _,
-    PathPromptOptions, Pixels, Point, Render, ScrollDelta, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window,
-    WindowControlArea, deferred, div, ease_out_quint, img, px, relative, svg,
+    App, AppContext as _, Bounds, Context, CursorStyle, ElementId, Entity, ExternalPaths,
+    Focusable as _, FontWeight, Hsla, Image, ImageFormat, ImageSource, InteractiveElement as _,
+    IntoElement, KeyUpEvent, MouseButton, ObjectFit, ParentElement as _, PathPromptOptions, Pixels,
+    Point, Render, ScrollDelta, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, StyledImage as _, Subscription, TextStyleRefinement, Window, WindowControlArea,
+    deferred, div, img, px, relative, rems, svg,
 };
 use kemxtri_artwork::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, ArtworkKindDto};
 use kemxtri_dataset::{
@@ -56,9 +58,9 @@ use kemxtri_host::workflows::canvas::PresetDto;
 use kemxtri_host::workflows::dashboard::DashboardOverview;
 use kemxtri_host::workflows::generate::{GeneratePlanDto, SheetRangeDto};
 use kemxtri_host::workflows::project_file::{ProjectFileSummaryDto, suggested_filename};
-use kemxtri_merge::{ElementDto, ElementKindDto};
+use kemxtri_merge::{AlignDto, ColorDto, ElementDto, ElementKindDto, FontDto, GuideDto};
 use kemxtri_projects::{
-    ProjectDto, SecurityCutDto, WristbandDto, WristbandInput, WristbandStatusDto,
+    ProjectDto, ProjectInput, SecurityCutDto, WristbandDto, WristbandInput, WristbandStatusDto,
 };
 use tables::{Column, TableKind, TableState};
 
@@ -70,10 +72,10 @@ use crate::settings::{Settings, ThemeChoice};
 /// (viewBox 3027.006 × 512); every rendering derives its other
 /// dimension from this so the glyphs are never stretched.
 const LOGO_ASPECT: f32 = 3027.006 / 512.;
-/// The wordmark at 14px tall in the title bar.
-const BRAND_SIZE: (Pixels, Pixels) = (px(14. * LOGO_ASPECT), px(14.));
 /// Title bar height (a touch taller than the Kit 34px metric).
 const TITLE_BAR_H: Pixels = px(40.);
+const TITLE_BAR_BORDER_H: Pixels = px(1.);
+const TITLE_BAR_BRAND_INSET: Pixels = px(12.);
 /// Height of the Back/Forward navigation bar under the title bar.
 const NAV_BAR_H: Pixels = px(48.);
 const CONTROL_WIDTH: Pixels = px(32.);
@@ -81,7 +83,6 @@ const SIDE_PANE_WIDTH: Pixels = px(256.);
 const PANEL_MIN_WIDTH: f32 = 256.;
 const PANEL_MAX_WIDTH: f32 = 512.;
 const PANEL_STEP: f32 = 64.;
-const SPLASH_DURATION: Duration = Duration::from_millis(2400);
 /// How long the pointer must dwell on a workspace edge before its
 /// peek pane opens, so merely passing by does not trigger it.
 const PEEK_DELAY: Duration = Duration::from_millis(1000);
@@ -112,17 +113,6 @@ fn control_label_with(key: &str, name: &str, value: &str) -> SharedString {
     i18n::translate(Lang::En, key, &[(name, i18n::P::S(value))]).into()
 }
 
-fn fade_in(
-    element: gpui_kit::Stateful<gpui_kit::Div>,
-    id: impl Into<ElementId>,
-) -> impl IntoElement {
-    element.with_animation(
-        id,
-        Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-        |this, delta| this.opacity(delta),
-    )
-}
-
 fn theme_icon(choice: ThemeChoice) -> CatalogIcon {
     match choice {
         ThemeChoice::Light => CatalogIcon::Sun,
@@ -145,6 +135,7 @@ enum SidebarSection {
     Projects,
     CodeRegistry,
     History,
+    Settings,
 }
 
 impl SidebarSection {
@@ -153,6 +144,7 @@ impl SidebarSection {
             Self::Projects => "nav.projectsSection",
             Self::CodeRegistry => "nav.codeRegistry",
             Self::History => "nav.history",
+            Self::Settings => "nav.settings",
         }
     }
 
@@ -161,6 +153,7 @@ impl SidebarSection {
             Self::Projects => "projects.description",
             Self::CodeRegistry => "registry.description",
             Self::History => "history.description",
+            Self::Settings => "settings.themeText",
         }
     }
 
@@ -169,6 +162,7 @@ impl SidebarSection {
             Self::Projects => CatalogIcon::FolderKanban,
             Self::CodeRegistry => CatalogIcon::DatabaseSearch,
             Self::History => CatalogIcon::Clock,
+            Self::Settings => CatalogIcon::Settings,
         }
     }
 }
@@ -244,15 +238,36 @@ enum WristbandFile {
 struct PendingArtwork {
     path: String,
     info: ArtworkFileDto,
-    /// Decoded raster preview for PNG/JPEG files; PDFs have none.
     image: Option<Arc<Image>>,
+    // Dropping the draft or changing fit cancels delivery of the old render.
+    preview_task: gpui_kit::Task<()>,
 }
 
 /// An in-progress drag of canvas elements (mm positions at drag start).
 struct CanvasDrag {
+    rotate_on_click: Option<usize>,
+    moved: bool,
+    horizontal_lock: Option<bool>,
+    handle: Option<(usize, ElementDto)>,
     indices: Vec<usize>,
     start: Point<Pixels>,
     orig: Vec<(f64, f64)>,
+}
+
+/// An in-progress rotation of one canvas element (screen angles in degrees,
+/// y down, so the element's own +x axis sits at `-rotation_deg`).
+struct CanvasRotate {
+    ix: usize,
+    centre_mm: (f64, f64),
+    start_screen_deg: f64,
+    orig_deg: f64,
+}
+
+/// An in-progress guideline drag: either creating one from a ruler (its
+/// live position is the draft) or moving an existing one by index.
+enum CanvasGuideDrag {
+    Creating { vertical: bool },
+    Moving { ix: usize, checkpointed: bool },
 }
 
 /// One stop in the Back/Forward history: the page shown, plus the
@@ -277,15 +292,6 @@ enum WizardStep {
 impl WizardStep {
     const ALL: [Self; 4] = [Self::Artwork, Self::Data, Self::Canvas, Self::Preview];
 
-    fn index(self) -> usize {
-        match self {
-            Self::Artwork => 0,
-            Self::Data => 1,
-            Self::Canvas => 2,
-            Self::Preview => 3,
-        }
-    }
-
     fn label_key(self) -> &'static str {
         match self {
             Self::Artwork => "projects.detail.artwork",
@@ -294,13 +300,9 @@ impl WizardStep {
             Self::Preview => "wizard.previewMerge",
         }
     }
-
-    fn prev(self) -> Option<Self> {
-        self.index().checked_sub(1).map(|index| Self::ALL[index])
-    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum CanvasTool {
     #[default]
     Select,
@@ -314,6 +316,8 @@ struct CanvasContext {
     x: f32,
     y: f32,
     element: Option<usize>,
+    /// The click point in wristband millimetres, for adding at a point.
+    mm: Option<(f64, f64)>,
 }
 
 const CANVAS_VIEWPORT_H: f64 = 360.0;
@@ -335,6 +339,8 @@ enum DataCreateKind {
 struct CanvasDraft {
     saved: Vec<ElementDto>,
     elements: Vec<ElementDto>,
+    saved_guides: Vec<GuideDto>,
+    guides: Vec<GuideDto>,
 }
 
 #[derive(Clone)]
@@ -347,39 +353,83 @@ struct ProjectTableRow {
     status: ProjectTableStatus,
 }
 
+fn pointer_menu_item(label: SharedString) -> PopupMenuItem {
+    // The Kit styles the menu row internally. An out-of-flow icon supplies
+    // its cursor hitbox while the row still owns rendering and activation.
+    PopupMenuItem::new(label).icon(
+        Icon::empty()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .cursor_pointer(),
+    )
+}
+
+fn pointer_checked_menu_item(
+    label: SharedString,
+    checked: bool,
+    has_check_column: bool,
+) -> PopupMenuItem {
+    PopupMenuItem::element({
+        let label = label.clone();
+        move |_, _| {
+            // Cover the Kit's row padding and optional leading check slot.
+            let leading = if has_check_column { -1.5 } else { -0.5 };
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h(rems(1.625))
+                .items_center()
+                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .left(rems(leading))
+                        .right(rems(-0.5))
+                        .cursor_pointer(),
+                )
+        }
+    })
+    .accessibility_label(label)
+    .checked(checked)
+}
+
+fn theme_options(mut menu: PopupMenu, shell: &Entity<Shell>, theme: ThemeChoice) -> PopupMenu {
+    for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
+        let shell = shell.clone();
+        menu = menu.item(
+            pointer_checked_menu_item(theme_label(choice), choice == theme, true).on_click(
+                move |_, window, cx| shell.update(cx, |s, cx| s.set_theme(choice, window, cx)),
+            ),
+        );
+    }
+    menu
+}
+
 fn appearance_menu(shell: &Entity<Shell>, theme: ThemeChoice) -> impl IntoElement {
     let shell = shell.clone();
     Button::new("appearance-menu")
+        .cursor_pointer()
         .ghost()
-        .small()
+        .w(CONTROL_WIDTH)
+        .h(TITLE_BAR_H - TITLE_BAR_BORDER_H)
         .icon(theme_icon(theme))
         .accessibility_label(control_label("settings.theme"))
         .tooltip(control_label("settings.theme"))
-        .dropdown_menu(move |mut menu, _, _| {
-            for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
-                let shell = shell.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(theme_label(choice))
-                        .checked(choice == theme)
-                        .on_click(move |_, window, cx| {
-                            shell.update(cx, |s, cx| s.set_theme(choice, window, cx))
-                        }),
-                );
-            }
-            menu
-        })
+        .dropdown_menu(move |menu, _, _| theme_options(menu, &shell, theme))
 }
 
 fn workspace_sidebar(
     section: SidebarSection,
-    projects: &[ProjectDto],
-    _cx: &App,
+    cx: &App,
     shell: &Entity<Shell>,
+    id: &'static str,
+    collapsed: bool,
 ) -> impl IntoElement {
-    let mut recent: Vec<_> = projects.iter().collect();
-    recent.sort_by(|a, b| b.updated_at_ms.total_cmp(&a.updated_at_ms));
-    recent.truncate(5);
-    let mut menu = SidebarMenu::new().children(
+    let menu = SidebarMenu::new().gap_1().children(
         [
             (SidebarSection::Projects, "sidebar-projects"),
             (SidebarSection::CodeRegistry, "sidebar-code-registry"),
@@ -389,28 +439,23 @@ fn workspace_sidebar(
             let shell = shell.clone();
             SidebarMenuItem::new(control_label(item.title_key()))
                 .id(id)
+                .cursor_pointer()
                 .icon(item.icon())
+                .text_color(cx.theme().sidebar_foreground.opacity(0.75))
                 .active(item == section)
+                .label_style(StyleRefinement {
+                    text: TextStyleRefinement {
+                        font_weight: Some(FontWeight::NORMAL),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
                 .on_click(move |_, _, cx| shell.update(cx, |s, cx| s.open_section(item, cx)))
         }),
     );
-    if !recent.is_empty() {
-        menu = menu.child(
-            SidebarMenuItem::new(control_label("sidebar.recent"))
-                .id("sidebar-recent")
-                .default_open(true)
-                .children(recent.into_iter().map(|project| {
-                    let id = project.id.clone();
-                    let shell = shell.clone();
-                    SidebarMenuItem::new(project.name.clone())
-                        .id(SharedString::from(format!("sidebar-recent-{id}")))
-                        .on_click(move |_, _, cx| {
-                            shell.update(cx, |s, cx| s.open_project(id.clone(), cx))
-                        })
-                })),
-        );
-    }
-    Sidebar::new("app-sidebar")
+    Sidebar::new(id)
+        .collapsible(SidebarCollapsible::Offcanvas)
+        .collapsed(collapsed)
         .w(SIDE_PANE_WIDTH)
         .h_full()
         .child(menu)
@@ -421,19 +466,19 @@ fn section_header(
     description: Option<SharedString>,
     action: impl IntoElement,
     cx: &App,
-) -> impl IntoElement {
+) -> gpui_kit::Div {
     div()
         .flex()
         .items_start()
         .justify_between()
-        .gap(px(16.))
+        .gap_4()
         .w_full()
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
-                .min_w(px(0.))
+                .gap_0p5()
+                .min_w_0()
                 .child(
                     div()
                         .text_sm()
@@ -457,35 +502,22 @@ struct MetricCardData {
     id: &'static str,
     label: SharedString,
     value: u32,
-    change: Option<(SharedString, bool)>,
-    trend: SharedString,
+    description: SharedString,
     note: SharedString,
-}
-
-fn rate_badge(current: f64, previous: f64) -> Option<(SharedString, bool)> {
-    if previous == 0.0 || current == previous {
-        return None;
-    }
-    let rate = (current - previous) / previous * 100.0;
-    let text = format!(
-        "{}{}%",
-        if rate >= 0.0 { "+" } else { "-" },
-        i18n::format_fixed(Lang::En, rate.abs(), 1)
-    );
-    Some((text.into(), rate > 0.0))
 }
 
 fn metric_card(card: &MetricCardData, cx: &App) -> impl IntoElement {
     let border = cx.theme().border;
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
-    let badge_bg = cx.theme().secondary;
 
     div()
         .id(card.id)
+        .test_support()
         .flex()
         .flex_col()
-        .p(px(20.))
+        .gap_2()
+        .p_3()
         .flex_1()
         .min_w_0()
         .rounded(cx.theme().radius)
@@ -494,88 +526,59 @@ fn metric_card(card: &MetricCardData, cx: &App) -> impl IntoElement {
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
+                .flex_col()
+                .gap_0p5()
                 .child(
                     div()
-                        .min_w(px(0.))
-                        .truncate()
                         .text_sm()
+                        .line_height(rems(1.25))
                         .text_color(muted)
                         .child(card.label.clone()),
                 )
-                .when_some(card.change.as_ref(), |header, (label, up)| {
-                    header.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .h(px(22.))
-                            .px(px(8.))
-                            .flex_shrink_0()
-                            .rounded(px(999.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(badge_bg)
-                            .text_xs()
-                            .text_color(muted)
-                            .child(
-                                Icon::new(if *up {
-                                    CatalogIcon::ArrowUpRight
-                                } else {
-                                    CatalogIcon::ArrowDownRight
-                                })
-                                .xsmall(),
-                            )
-                            .child(label.clone()),
-                    )
-                }),
+                .child(
+                    div()
+                        .text_2xl()
+                        .line_height(rems(1.75))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(i18n::count_format(Lang::En, card.value as f64)),
+                ),
         )
         .child(
             div()
-                .mt(px(10.))
-                .text_3xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .child(i18n::count_format(Lang::En, card.value as f64)),
-        )
-        .child(
-            div()
-                .mt(px(16.))
-                .min_w(px(0.))
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .child(card.trend.clone()),
-        )
-        .child(
-            div()
-                .mt(px(6.))
-                .text_xs()
-                .text_color(muted)
-                .child(card.note.clone()),
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .line_height(rems(1.25))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .child(card.description.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(rems(1.))
+                        .text_color(muted)
+                        .child(card.note.clone()),
+                ),
         )
 }
 
 fn chart_range_tabs(selected: ChartRange, _cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
     let shell = shell.clone();
-    div().cursor_pointer().child(
+    div().child(
         ToggleGroup::new("dashboard-range")
             .outline()
             .single()
             .segmented()
-            .small()
-            .h(px(28.))
             .w(px(252.))
-            .cursor_pointer()
             .children(ChartRange::ALL.into_iter().enumerate().map(|(ix, range)| {
                 Toggle::new(("dashboard-range", ix))
                     .flex_1()
-                    .h(px(28.))
                     .cursor_pointer()
-                    .when(ix == 0, |this| this.rounded_tl(px(6.)).rounded_bl(px(6.)))
-                    .when(ix == 2, |this| this.rounded_tr(px(6.)).rounded_br(px(6.)))
                     .label(control_label(range.label_key()))
                     .checked(range == selected)
             }))
@@ -720,26 +723,30 @@ fn material_chart(
         .accessibility_label(control_label("projects.chart.title"))
 }
 
-fn projects_chart_card(
-    data: Option<&DashboardOverview>,
-    range: ChartRange,
-    series: &[MaterialSeriesInfo],
-    days: &[MaterialDay],
-    max: f64,
-    cx: &App,
-    shell: &Entity<Shell>,
-) -> impl IntoElement {
+fn projects_chart_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
+    let range = view.range;
+    let (series, days, max) = match view.dashboard {
+        Some(overview) => material_series(
+            overview,
+            range,
+            cx.theme().mode == gpui_kit::component::theme::ThemeMode::Dark,
+        ),
+        None => (Vec::new(), Vec::new(), 0.0),
+    };
     let range_label = control_label(range.label_key()).to_lowercase();
     let subtitle = control_label_with("projects.chart.subtitle", "range", &range_label);
     let empty = series.is_empty() || days.is_empty() || max <= 0.0;
 
     div()
+        .id("projects-chart-card")
+        .test_support()
         .flex()
         .flex_col()
-        .gap(px(16.))
-        .p(px(20.))
+        .gap_3()
+        .p_4()
+        .when(view.compact_projects_chart, |chart| chart.gap_2().p_3())
         .w_full()
         .rounded(cx.theme().radius)
         .border_1()
@@ -770,14 +777,13 @@ fn projects_chart_card(
         .child(
             div()
                 .w_full()
-                .h(px(240.))
                 .when(empty, |this| {
                     this.flex()
                         .flex_col()
                         .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .when(data.is_some(), |this| {
+                        .py_4()
+                        .gap_1()
+                        .when(view.dashboard.is_some(), |this| {
                             this.child(
                                 div()
                                     .text_sm()
@@ -792,81 +798,27 @@ fn projects_chart_card(
                                     .child(control_label("projects.chart.emptyDescription")),
                             )
                         })
-                        .when(data.is_none(), |this| {
+                        .when(view.dashboard.is_none(), |this| {
                             this.text_sm()
                                 .text_color(muted)
                                 .child(control_label("projects.chart.unavailable"))
                         })
                 })
-                .when(!empty, |this| this.child(material_chart(series, days, max))),
+                .when(!empty, |this| {
+                    this.h(if view.compact_projects_chart {
+                        rems(8.)
+                    } else {
+                        rems(15.)
+                    })
+                    .child(material_chart(&series, &days, max))
+                }),
         )
-}
-
-/// Synthesizes the short startup sound — one soft crystal ping with
-/// a quiet octave harmonic and a gentle sub swell — as mono
-/// samples at 44.1 kHz.
-fn startup_samples() -> Vec<f32> {
-    const SR: u32 = 44_100;
-    const DUR: f32 = 1.6;
-    const TAU: f32 = std::f32::consts::TAU;
-    let count = (SR as f32 * DUR) as usize;
-    let mut samples: Vec<f32> = Vec::with_capacity(count);
-    for i in 0..count {
-        let t = i as f32 / SR as f32;
-        let attack = (t / 0.015).min(1.);
-        let ping = (t * 880. * TAU).sin() * (-t * 2.6).exp();
-        let harm = (t * 1760. * TAU).sin() * (-t * 4.5).exp();
-        let sub = (t * 220. * TAU).sin() * (-t * 1.8).exp() * (t / 0.25).min(1.);
-        let fade_out = ((DUR - t) / 0.3).clamp(0., 1.);
-        let v = (ping * 0.45 + harm * 0.13 + sub * 0.10) * attack * fade_out;
-        samples.push(v.clamp(-1., 1.));
-    }
-    samples
-}
-
-/// Plays the synthesized chime on a background thread; failures are
-/// silent (sound is decoration, never a startup blocker).
-fn play_startup_sound() {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-
-    let samples = std::sync::Arc::new(startup_samples());
-    std::thread::spawn(move || {
-        let Some(device) = cpal::default_host().default_output_device() else {
-            return;
-        };
-        let Ok(config) = device.default_output_config() else {
-            return;
-        };
-        let rate = usize::max(config.sample_rate().0 as usize, 1);
-        let channels = usize::max(config.channels() as usize, 1);
-        let cursor = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let callback_samples = samples.clone();
-        let callback_cursor = cursor.clone();
-        let stream = device.build_output_stream(
-            &config.config(),
-            move |data: &mut [f32], _| {
-                for frame in data.chunks_mut(channels) {
-                    let index = callback_cursor.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                        * 44_100
-                        / rate;
-                    frame.fill(callback_samples.get(index).copied().unwrap_or(0.));
-                }
-            },
-            |_| {},
-            None,
-        );
-        let Ok(stream) = stream else {
-            return;
-        };
-        if stream.play().is_ok() {
-            std::thread::sleep(Duration::from_millis(2_300));
-        }
-    });
 }
 
 fn distinct_materials(wristbands: &[WristbandDto]) -> Vec<String> {
     let mut names: Vec<String> = wristbands
         .iter()
+        .filter(|item| !item.archived)
         .map(|item| item.material.trim().to_owned())
         .filter(|material| !material.is_empty())
         .collect();
@@ -893,17 +845,22 @@ fn distinct_organizers(projects: &[ProjectDto]) -> Vec<String> {
     names
 }
 
+fn listed_projects(projects: &[ProjectDto], archived: bool) -> Vec<&ProjectDto> {
+    let mut rows: Vec<_> = projects.iter().filter(|p| p.archived == archived).collect();
+    rows.sort_by(|a, b| b.updated_at_ms.total_cmp(&a.updated_at_ms));
+    rows
+}
+
 fn project_table_rows(
-    projects: &[ProjectDto],
+    projects: &[&ProjectDto],
     wristbands: &[WristbandDto],
 ) -> Vec<ProjectTableRow> {
-    let mut rows: Vec<&ProjectDto> = projects.iter().collect();
-    rows.sort_by(|a, b| b.updated_at_ms.total_cmp(&a.updated_at_ms));
-    rows.into_iter()
+    projects
+        .iter()
         .map(|project| {
             let items: Vec<&WristbandDto> = wristbands
                 .iter()
-                .filter(|item| item.project_id == project.id)
+                .filter(|item| item.project_id == project.id && !item.archived)
                 .collect();
             let mut materials: Vec<&str> = items
                 .iter()
@@ -972,7 +929,7 @@ fn project_status_badge(status: ProjectTableStatus, cx: &App) -> impl IntoElemen
         .child(control_label(status.label_key()))
 }
 
-fn table_header_cell(label: SharedString, width: Option<Pixels>, cx: &App) -> impl IntoElement {
+fn table_header_cell(label: SharedString, width: Option<Pixels>, cx: &App) -> gpui_kit::Div {
     div()
         .when_some(width, |this, width| this.w(width).flex_shrink_0())
         .when(width.is_none(), |this| this.flex_1().min_w(px(0.)))
@@ -986,7 +943,7 @@ fn table_header_cell(label: SharedString, width: Option<Pixels>, cx: &App) -> im
         .child(label)
 }
 
-fn table_number_cell(value: SharedString, width: Pixels, cx: &App) -> impl IntoElement {
+fn table_number_cell(value: SharedString, width: Pixels, cx: &App) -> gpui_kit::Div {
     div()
         .w(width)
         .flex_shrink_0()
@@ -1000,14 +957,45 @@ fn table_number_cell(value: SharedString, width: Pixels, cx: &App) -> impl IntoE
 }
 
 fn projects_table_toolbar(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let actions = TableKind::Projects.actions(view.project_table, shell);
+    let new_shell = shell.clone();
+    let import_shell = shell.clone();
+    let import_pending = view.project_transfer.pending();
+    let add = Button::new("projects-add")
+        .cursor_pointer()
+        .when_some(
+            view.page_focus.filter(|f| f.id == "projects-add"),
+            |b, f| b.track_focus(&f.handle),
+        )
+        .primary()
+        .icon(CatalogIcon::Plus)
+        .label(control_label("projects.table.add"))
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+            let new_shell = new_shell.clone();
+            let item_shell = import_shell.clone();
+            let new_item = pointer_menu_item(control_label("projects.table.new")).on_click(
+                move |_, window, cx| {
+                    new_shell.update(cx, |this, cx| this.open_new_project_form(window, cx));
+                },
+            );
+            let import_item = if import_pending {
+                PopupMenuItem::new(control_label("projectFile.chooseImport"))
+                    .disabled(true)
+                    .on_click(move |_, _, cx| item_shell.update(cx, Shell::choose_project_import))
+            } else {
+                pointer_menu_item(control_label("projectFile.chooseImport"))
+                    .on_click(move |_, _, cx| item_shell.update(cx, Shell::choose_project_import))
+            };
+            menu.item(new_item).item(import_item)
+        });
+    let actions = TableKind::Projects
+        .actions(view.project_table, shell)
+        .flex_wrap()
+        .children([add]);
 
-    div().w_full().pb(px(16.)).child(section_header(
-        control_label("projects.table.title"),
-        None,
-        actions,
-        cx,
-    ))
+    section_header(control_label("projects.table.title"), None, actions, cx)
+        .items_center()
+        .flex_wrap()
+        .pb_4()
 }
 
 fn projects_table_row(
@@ -1018,39 +1006,47 @@ fn projects_table_row(
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
     let border = cx.theme().border;
-    let hover = cx.theme().secondary_hover;
-    let selected_bg = cx.theme().secondary_active;
-    let muted = cx.theme().muted_foreground;
     let selected = view.project_table.selected.contains(&row.id);
+    let hover = cx.theme().muted.opacity(0.5);
+    let selected_bg = cx.theme().muted;
+    let muted = cx.theme().muted_foreground;
     let open_shell = shell.clone();
     let open_id = row.id.clone();
-
-    div()
-        .id(SharedString::from(format!("projects-row-{}", row.id)))
+    let ring = cx.theme().ring;
+    let content = div()
+        .id(SharedString::from(format!("projects-row-open-{}", row.id)))
+        .cursor_pointer()
+        .test_support()
+        .focusable()
+        .tab_stop(true)
+        .when_some(view.page_focus.filter(|f| f.id == row.id), |row, focus| {
+            row.track_focus(&focus.handle)
+        })
+        .role(gpui_kit::Role::Row)
+        .aria_label(control_label_with("projects.table.open", "name", &row.name))
         .flex()
-        .items_center()
-        .h(px(52.))
-        .px_4()
+        .flex_1()
+        .h_full()
+        .min_w_0()
         .gap_3()
-        .when(selected, move |this| this.bg(selected_bg))
-        .hover(move |style| style.bg(hover))
-        .when(!last, move |this| this.border_b_1().border_color(border))
-        .child(TableKind::Projects.row_checkbox(&row.id, &row.name, selected, shell))
+        .items_center()
+        .border_t_1()
+        .border_b_1()
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(move |style| style.border_color(ring))
+        .on_click(move |_, _, cx| {
+            open_shell.update(cx, |this, cx| this.open_project(open_id.clone(), cx));
+        })
         .child(
-            Button::new(SharedString::from(format!("projects-row-open-{}", row.id)))
-                .when_some(
-                    view.page_focus.filter(|f| f.id == row.id),
-                    |button, focus| button.track_focus(&focus.handle),
-                )
-                .ghost()
-                .small()
+            div()
                 .flex_1()
-                .min_w(px(0.))
-                .justify_start()
-                .label(row.name.clone())
-                .on_click(move |_, _, cx| {
-                    open_shell.update(cx, |this, cx| this.open_project(open_id.clone(), cx));
-                }),
+                .min_w_0()
+                .truncate()
+                .text_left()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().foreground)
+                .child(row.name.clone()),
         )
         .when(view.project_table.shows(Column::Organizer), |this| {
             this.child(
@@ -1077,25 +1073,208 @@ fn projects_table_row(
             )
         })
         .when(view.project_table.shows(Column::Quantity), |this| {
-            this.child(table_number_cell(row.quantity.clone(), px(100.), cx))
+            this.child(
+                table_number_cell(row.quantity.clone(), px(100.), cx)
+                    .id(SharedString::from(format!(
+                        "projects-row-quantity-{}",
+                        row.id
+                    )))
+                    .test_support()
+                    .justify_end()
+                    .text_right(),
+            )
         })
         .when(view.project_table.shows(Column::Status), |this| {
             this.child(
                 div()
+                    .id(SharedString::from(format!(
+                        "projects-row-status-{}",
+                        row.id
+                    )))
+                    .test_support()
                     .w(px(130.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_start()
+                    .when(view.project_table.shows(Column::Quantity), |cell| {
+                        cell.ml_3()
+                    })
                     .child(project_status_badge(row.status, cx)),
             )
-        })
-        .child(deletion::row_delete(
-            TableKind::Projects,
-            &row.id,
-            &row.name,
-            shell,
-        ))
+        });
+
+    div()
+        .id(SharedString::from(format!("projects-row-{}", row.id)))
+        .test_support()
+        .flex()
+        .items_center()
+        .h_10()
+        .px_4()
+        .gap_3()
+        .when(selected, move |this| this.bg(selected_bg))
+        .hover(move |style| style.bg(hover))
+        .when(!last, move |this| this.border_b_1().border_color(border))
+        .child(TableKind::Projects.row_checkbox(&row.id, &row.name, selected, shell))
+        .child(content)
+        .child(project_row_menu(row, view, shell))
+}
+
+fn project_actions_slot() -> gpui_kit::Div {
+    div().w_8().flex_shrink_0()
+}
+
+fn project_menu_id(id: &str) -> String {
+    format!("projects-row-menu-{id}")
+}
+
+fn project_row_menu(
+    row: &ProjectTableRow,
+    view: &PageView,
+    shell: &Entity<Shell>,
+) -> impl IntoElement {
+    let id = row.id.clone();
+    let trigger = project_menu_id(&id);
+    let label = control_label_with("projects.table.rowActionsFor", "name", &row.name);
+    let archived = view.show_archived_projects;
+    let shell = shell.clone();
+
+    project_actions_slot().flex().justify_end().child(
+        Button::new(SharedString::from(trigger.clone()))
+            .cursor_pointer()
+            .when_some(
+                view.page_focus.filter(|f| f.id == trigger),
+                |button, focus| button.track_focus(&focus.handle),
+            )
+            .small()
+            .ghost()
+            .icon(CatalogIcon::Ellipsis)
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                let edit_shell = shell.clone();
+                let edit_id = id.clone();
+                let archive_shell = shell.clone();
+                let archive_id = id.clone();
+                let delete_shell = shell.clone();
+                let delete_id = id.clone();
+                menu.item(
+                    pointer_menu_item(control_label("projects.table.edit")).on_click(
+                        move |_, window, cx| {
+                            edit_shell.update(cx, |this, cx| {
+                                this.open_edit_project_form(&edit_id, window, cx);
+                            });
+                        },
+                    ),
+                )
+                .item(
+                    pointer_menu_item(control_label(if archived {
+                        "projects.table.restore"
+                    } else {
+                        "projects.table.archive"
+                    }))
+                    .on_click(move |_, _, cx| {
+                        archive_shell.update(cx, |this, cx| {
+                            this.set_project_archived(&archive_id, !archived, cx);
+                        });
+                    }),
+                )
+                .separator()
+                .item(
+                    pointer_menu_item(control_label("projects.table.delete"))
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            let shell = delete_shell.clone();
+                            let id = delete_id.clone();
+                            // Let the menu restore its trigger before the dialog captures focus.
+                            window.defer(cx, move |window, cx| {
+                                shell.update(cx, |this, cx| {
+                                    this.request_delete(TableKind::Projects, Some(&id), window, cx);
+                                });
+                            });
+                        }),
+                )
+            }),
+    )
+}
+
+fn wristband_menu_id(id: &str) -> String {
+    format!("detail-row-menu-{id}")
+}
+
+fn wristband_row_menu(
+    item: &WristbandDto,
+    view: &PageView,
+    shell: &Entity<Shell>,
+) -> impl IntoElement {
+    let id = item.id.clone();
+    let trigger = wristband_menu_id(&id);
+    let label = control_label_with("projects.table.rowActionsFor", "name", &item.name);
+    let archived = item.archived;
+    let shell = shell.clone();
+
+    div().w_8().flex_shrink_0().flex().justify_end().child(
+        Button::new(SharedString::from(trigger.clone()))
+            .cursor_pointer()
+            .when_some(
+                view.page_focus.filter(|f| f.id == trigger),
+                |button, focus| button.track_focus(&focus.handle),
+            )
+            .small()
+            .ghost()
+            .icon(CatalogIcon::Ellipsis)
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                let edit_shell = shell.clone();
+                let edit_id = id.clone();
+                let archive_shell = shell.clone();
+                let archive_id = id.clone();
+                let delete_shell = shell.clone();
+                let delete_id = id.clone();
+                menu.item(
+                    pointer_menu_item(control_label("projects.table.edit")).on_click(
+                        move |_, window, cx| {
+                            edit_shell.update(cx, |this, cx| {
+                                this.open_edit_wristband_form(&edit_id, window, cx);
+                            });
+                        },
+                    ),
+                )
+                .item(
+                    pointer_menu_item(control_label(if archived {
+                        "projects.table.restore"
+                    } else {
+                        "projects.table.archive"
+                    }))
+                    .on_click(move |_, _, cx| {
+                        archive_shell.update(cx, |this, cx| {
+                            this.set_wristband_archived(&archive_id, !archived, cx);
+                        });
+                    }),
+                )
+                .separator()
+                .item(
+                    pointer_menu_item(control_label("projects.table.delete"))
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            let shell = delete_shell.clone();
+                            let id = delete_id.clone();
+                            // Let the menu restore its trigger before the dialog captures focus.
+                            window.defer(cx, move |window, cx| {
+                                shell.update(cx, |this, cx| {
+                                    this.request_delete(
+                                        TableKind::Wristbands,
+                                        Some(&id),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            });
+                        }),
+                )
+            }),
+    )
 }
 
 fn is_project_file(path: &Path) -> bool {
@@ -1113,7 +1292,7 @@ impl PageFocus {
     fn new(id: impl Into<String>, cx: &App) -> Self {
         Self {
             id: id.into(),
-            handle: cx.focus_handle(),
+            handle: cx.focus_handle().tab_stop(true),
             pending: true,
         }
     }
@@ -1124,6 +1303,18 @@ enum ProjectTransfer {
     Busy(&'static str),
     Review(PathBuf, ProjectFileSummaryDto),
     Finished(Result<String, String>),
+}
+
+#[derive(PartialEq, Eq)]
+enum ProjectForm {
+    New,
+    Edit(String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum WristbandForm {
+    New,
+    Edit(String),
 }
 
 impl ProjectTransfer {
@@ -1173,7 +1364,7 @@ fn project_transfer_feedback(
                         .gap_2()
                         .child(
                             Button::new("cancel-project-import")
-                                .small()
+                                .cursor_pointer()
                                 .outline()
                                 .label(control_label("common.cancel"))
                                 .on_click(move |_, _, cx| {
@@ -1185,7 +1376,7 @@ fn project_transfer_feedback(
                         )
                         .child(
                             Button::new("confirm-project-import")
-                                .small()
+                                .cursor_pointer()
                                 .when(summary.exists, |this| this.danger())
                                 .when(!summary.exists, |this| this.primary())
                                 .label(control_label(if summary.exists {
@@ -1203,10 +1394,11 @@ fn project_transfer_feedback(
 }
 
 fn projects_table_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let rows = project_table_rows(view.projects, view.wristbands);
-    let total_rows = rows.len();
-    let visible = view.project_table.visible_rows(&rows);
-    let ids = visible.iter().map(|row| row.id.clone()).collect();
+    let archived = view.show_archived_projects;
+    let projects = listed_projects(view.projects, archived);
+    let rows = project_table_rows(view.project_table.visible_rows(&projects), view.wristbands);
+    let total_rows = projects.len();
+    let ids = rows.iter().map(|row| row.id.clone()).collect();
     let muted = cx.theme().muted_foreground;
 
     div()
@@ -1216,11 +1408,59 @@ fn projects_table_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
         .w_full()
         .child(projects_table_toolbar(view, cx, shell))
         .when(
+            archived || view.projects.iter().any(|p| p.archived),
+            |this| {
+                let toggle_shell = shell.clone();
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .pb_2()
+                        .text_sm()
+                        .when(archived, |this| {
+                            this.child(control_label("projects.table.archived"))
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("projects-archive-view")
+                                .cursor_pointer()
+                                .when_some(
+                                    view.page_focus.filter(|f| f.id == "projects-archive-view"),
+                                    |button, focus| button.track_focus(&focus.handle),
+                                )
+                                .ghost()
+                                .small()
+                                .label(control_label(if archived {
+                                    "projects.table.showCurrent"
+                                } else {
+                                    "projects.table.showArchived"
+                                }))
+                                .on_click(move |_, _, cx| {
+                                    toggle_shell
+                                        .update(cx, |this, cx| this.toggle_archived_projects(cx));
+                                }),
+                        ),
+                )
+            },
+        )
+        .when_some(view.project_archive_error, |this, error| {
+            this.child(
+                div()
+                    .pb_2()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.to_owned()),
+            )
+        })
+        .when(
             !matches!(view.project_transfer, ProjectTransfer::Idle),
             |this| this.child(project_transfer_feedback(view.project_transfer, cx, shell)),
         )
         .child(
             div()
+                .id("projects-table-card")
+                .test_support()
                 .w_full()
                 .rounded(cx.theme().radius)
                 .border_1()
@@ -1237,7 +1477,13 @@ fn projects_table_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
                             .justify_center()
                             .text_sm()
                             .text_color(muted)
-                            .child(control_label("projects.table.emptyState")),
+                            .child(control_label(if archived {
+                                "projects.table.emptyArchived"
+                            } else if view.projects.is_empty() {
+                                "projects.table.emptyState"
+                            } else {
+                                "projects.table.emptyCurrent"
+                            })),
                     )
                 })
                 .when(total_rows > 0, |p| {
@@ -1258,11 +1504,11 @@ fn projects_table_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
                                         cx,
                                         shell,
                                     ))
-                                    .children(visible.iter().enumerate().map(|(ix, row)| {
+                                    .children(rows.iter().enumerate().map(|(ix, row)| {
                                         projects_table_row(
                                             row,
                                             view,
-                                            ix + 1 == visible.len(),
+                                            ix + 1 == rows.len(),
                                             cx,
                                             shell,
                                         )
@@ -1284,93 +1530,28 @@ fn projects_page(
     cx: &App,
     shell: &Entity<Shell>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let (total_projects, sheets, active, in_progress) = match view.dashboard {
+    let (total_projects, sheets, active, in_progress, recent_sheets) = match view.dashboard {
         Some(overview) => (
             overview.total_projects,
             overview.total_sheets,
             overview.active_projects,
             overview.wristbands_in_progress,
+            overview.sheets_exported_last_30_days,
         ),
-        None => (0, 0, 0, 0),
+        None => (0, 0, 0, 0, 0),
     };
-    let total_units: u32 = view.wristbands.iter().map(|item| item.quantity).sum();
-    let (series, days, max) = match view.dashboard {
-        Some(overview) => material_series(
-            overview,
-            view.range,
-            cx.theme().mode == gpui_kit::component::theme::ThemeMode::Dark,
-        ),
-        None => (Vec::new(), Vec::new(), 0.0),
-    };
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as f64)
-        .unwrap_or(0.0);
-    let day_ms = 86_400_000.0;
-    let current_start = now_ms - 30.0 * day_ms;
-    let previous_start = now_ms - 60.0 * day_ms;
-    let projects_current = view
-        .projects
-        .iter()
-        .filter(|project| project.created_at_ms >= current_start)
-        .count() as f64;
-    let projects_previous = view
-        .projects
-        .iter()
-        .filter(|project| {
-            project.created_at_ms >= previous_start && project.created_at_ms < current_start
-        })
-        .count() as f64;
-    let wristbands_current: f64 = view
+    let total_units: u32 = view
         .wristbands
         .iter()
-        .filter(|item| item.created_at_ms >= current_start)
-        .map(|item| item.quantity as f64)
+        .filter(|item| !item.archived)
+        .map(|item| item.quantity)
         .sum();
-    let wristbands_previous: f64 = view
-        .wristbands
-        .iter()
-        .filter(|item| item.created_at_ms >= previous_start && item.created_at_ms < current_start)
-        .map(|item| item.quantity as f64)
-        .sum();
-    let (sheets_current, sheets_previous) = match view.dashboard {
-        Some(overview) => {
-            let today = kemxtri_host::startup::local_now().date();
-            let key = |offset: i64| {
-                let date = today
-                    .checked_sub(time::Duration::days(offset))
-                    .unwrap_or(today);
-                format!(
-                    "{:04}-{:02}-{:02}",
-                    date.year(),
-                    u8::from(date.month()),
-                    date.day()
-                )
-            };
-            let current_key = key(29);
-            let previous_key = key(59);
-            let current: u32 = overview
-                .exports_per_day
-                .iter()
-                .filter(|day| day.date >= current_key)
-                .map(|day| day.sheets)
-                .sum();
-            let previous: u32 = overview
-                .exports_per_day
-                .iter()
-                .filter(|day| day.date >= previous_key && day.date < current_key)
-                .map(|day| day.sheets)
-                .sum();
-            (current, previous)
-        }
-        None => (0, 0),
-    };
-    let projects_trend = if active == 0 {
+    let projects_description = if active == 0 {
         control_label("dashboard.projectsUpToDate")
     } else {
         control_label_n("dashboard.projectsActive", active)
     };
-    let wristbands_trend = if in_progress == 0 {
+    let wristbands_description = if in_progress == 0 {
         control_label("projects.card.wristbandsDone")
     } else {
         control_label_n("projects.card.wristbandsTrend", in_progress)
@@ -1380,54 +1561,24 @@ fn projects_page(
             id: "projects-card",
             label: control_label("dashboard.projects"),
             value: total_projects,
-            change: rate_badge(projects_current, projects_previous),
-            trend: projects_trend,
+            description: projects_description,
             note: control_label("projects.card.projectsNote"),
         },
         MetricCardData {
             id: "wristbands-card",
             label: control_label("dashboard.wristbands"),
             value: total_units,
-            change: rate_badge(wristbands_current, wristbands_previous),
-            trend: wristbands_trend,
+            description: wristbands_description,
             note: control_label("projects.card.wristbandsNote"),
         },
         MetricCardData {
             id: "sheets-card",
             label: control_label("dashboard.sheets"),
             value: sheets,
-            change: rate_badge(f64::from(sheets_current), f64::from(sheets_previous)),
-            trend: control_label_n("projects.card.sheetsTrend", sheets_current),
+            description: control_label_n("projects.card.sheetsTrend", recent_sheets),
             note: control_label("projects.card.sheetsNote"),
         },
     ];
-    let add_shell = shell.clone();
-    let add = Button::new("projects-add")
-        .when_some(
-            view.page_focus.filter(|f| f.id == "projects-add"),
-            |b, f| b.track_focus(&f.handle),
-        )
-        .primary()
-        .small()
-        .h(px(28.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .icon(CatalogIcon::Plus)
-        .label(control_label("projects.table.newProject"))
-        .on_click(move |_, window, cx| {
-            add_shell.update(cx, |this, cx| this.open_new_project_form(window, cx));
-        });
-
-    let commands = div().flex().flex_wrap().gap(px(8.)).child(add).child({
-        let shell = shell.clone();
-        Button::new("project-import")
-            .small()
-            .h(px(28.))
-            .outline()
-            .label(control_label("projectFile.chooseImport"))
-            .disabled(view.project_transfer.pending())
-            .on_click(move |_, _, cx| shell.update(cx, Shell::choose_project_import))
-    });
     div()
         .id("projects-page")
         .flex_1()
@@ -1438,17 +1589,18 @@ fn projects_page(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(16.))
-                .p(px(24.))
+                .gap_4()
+                .p_6()
                 .w_full()
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap_0p5()
                         .child(
                             div()
                                 .text_xl()
+                                .line_height(rems(1.75))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(cx.theme().foreground)
                                 .child(control_label("nav.projectsSection")),
@@ -1456,11 +1608,19 @@ fn projects_page(
                         .child(
                             div()
                                 .text_sm()
+                                .line_height(rems(1.25))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(control_label("projects.description")),
                         ),
                 )
-                .child(commands)
+                .child(
+                    div()
+                        .flex()
+                        .gap_4()
+                        .w_full()
+                        .children(cards.iter().map(|card| metric_card(card, cx))),
+                )
+                .child(projects_chart_card(view, cx, shell))
                 .when_some(view.delete_error, |p, error| {
                     p.child(
                         div()
@@ -1471,28 +1631,7 @@ fn projects_page(
                             .child(error.to_owned()),
                     )
                 })
-                .child(projects_table_card(view, cx, shell))
-                .when(
-                    !view.projects.is_empty() && !view.compact_projects,
-                    |this| {
-                        this.child(
-                            div()
-                                .flex()
-                                .gap(px(16.))
-                                .w_full()
-                                .children(cards.iter().map(|card| metric_card(card, cx))),
-                        )
-                        .child(projects_chart_card(
-                            view.dashboard,
-                            view.range,
-                            &series,
-                            &days,
-                            max,
-                            cx,
-                            shell,
-                        ))
-                    },
-                ),
+                .child(projects_table_card(view, cx, shell)),
         )
 }
 
@@ -1502,36 +1641,50 @@ fn detail_stat_card(
     value: u32,
     note: SharedString,
     cx: &App,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+) -> impl IntoElement {
     let border = cx.theme().border;
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
 
     div()
         .id(id)
+        .test_support()
         .flex()
         .flex_col()
-        .p(px(20.))
+        .gap_2()
+        .p_3()
         .flex_1()
-        .min_w(px(0.))
+        .min_w_0()
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(border)
-        .child(div().text_sm().text_color(muted).child(label))
         .child(
             div()
-                .mt(px(10.))
-                .text_3xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .child(i18n::count_format(Lang::En, f64::from(value))),
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .line_height(rems(1.25))
+                        .text_color(muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_2xl()
+                        .line_height(rems(1.75))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(i18n::count_format(Lang::En, f64::from(value))),
+                ),
         )
         .child(
             div()
-                .mt(px(16.))
-                .min_w(px(0.))
+                .min_w_0()
                 .truncate()
-                .text_sm()
+                .text_xs()
+                .line_height(rems(1.))
                 .text_color(muted)
                 .child(note),
         )
@@ -1562,26 +1715,42 @@ fn detail_table_toolbar(view: &PageView, cx: &App, shell: &Entity<Shell>) -> imp
             |b, f| b.track_focus(&f.handle),
         )
         .primary()
-        .small()
-        .h(px(28.))
-        .rounded(px(6.))
         .cursor_pointer()
-        .icon(CatalogIcon::Plus)
-        .label(control_label("projects.addWristbandEllipsis"))
+        .label(control_label("projects.addWristband"))
         .on_click(move |_, window, cx| {
             add_shell.update(cx, |this, cx| this.open_wristband_form(window, cx));
         });
 
+    let export = view.open_project.map(|project| {
+        let export_shell = shell.clone();
+        let export_id = project.id.clone();
+        let export_name = suggested_filename(&project.name);
+        Button::new("project-export")
+            .when_some(
+                view.page_focus.filter(|f| f.id == "project-export"),
+                |button, f| button.track_focus(&f.handle),
+            )
+            .outline()
+            .label(control_label("projectFile.export"))
+            .disabled(view.project_transfer.pending())
+            .when(!view.project_transfer.pending(), |button| {
+                button.cursor_pointer()
+            })
+            .on_click(move |_, _, cx| {
+                export_shell.update(cx, |this, cx| {
+                    this.choose_project_export(export_id.clone(), &export_name, cx)
+                })
+            })
+    });
+
     let actions = TableKind::Wristbands
         .actions(view.wristband_table, shell)
+        .children(export)
         .child(add);
 
-    div().w_full().pb(px(16.)).child(section_header(
-        control_label("projects.chart.title"),
-        None,
-        actions,
-        cx,
-    ))
+    div().w_full().pb_4().child(
+        section_header(control_label("projects.chart.title"), None, actions, cx).items_center(),
+    )
 }
 
 fn detail_table_row(
@@ -1592,19 +1761,21 @@ fn detail_table_row(
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
     let border = cx.theme().border;
-    let hover = cx.theme().secondary_hover;
-    let selected_bg = cx.theme().secondary_active;
+    let selected = view.wristband_table.selected.contains(&item.id);
+    let hover = cx.theme().muted.opacity(0.5);
+    let selected_bg = cx.theme().muted;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
     let open_shell = shell.clone();
-    let selected = view.wristband_table.selected.contains(&item.id);
     let open_id = item.id.clone();
+    let ring = cx.theme().ring;
 
     div()
         .id(SharedString::from(format!("detail-row-{}", item.id)))
+        .test_support()
         .flex()
         .items_center()
-        .h(px(52.))
+        .h_10()
         .px_4()
         .gap_3()
         .when(selected, move |this| this.bg(selected_bg))
@@ -1612,20 +1783,32 @@ fn detail_table_row(
         .when(!last, move |this| this.border_b_1().border_color(border))
         .child(TableKind::Wristbands.row_checkbox(&item.id, &item.name, selected, shell))
         .child(
-            Button::new(SharedString::from(format!("detail-row-open-{}", item.id)))
-                .when_some(
-                    view.page_focus.filter(|f| f.id == item.id),
-                    |button, focus| button.track_focus(&focus.handle),
-                )
-                .ghost()
-                .small()
+            div()
+                .id(SharedString::from(format!("detail-row-open-{}", item.id)))
+                .cursor_pointer()
+                .test_support()
+                .focusable()
+                .tab_stop(true)
+                .when_some(view.page_focus.filter(|f| f.id == item.id), |row, focus| {
+                    row.track_focus(&focus.handle)
+                })
+                .role(gpui_kit::Role::Button)
+                .aria_label(SharedString::from(item.name.clone()))
                 .flex_1()
-                .min_w(px(0.))
-                .justify_start()
-                .label(SharedString::from(item.name.clone()))
+                .min_w_0()
+                .truncate()
+                .text_left()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .border_t_1()
+                .border_b_1()
+                .border_color(gpui_kit::transparent_black())
+                .focus_visible(move |style| style.border_color(ring))
                 .on_click(move |_, _, cx| {
                     open_shell.update(cx, |this, cx| this.open_wristband(open_id.clone(), cx));
-                }),
+                })
+                .child(item.name.clone()),
         )
         .when(view.wristband_table.shows(Column::Description), |this| {
             this.child(
@@ -1668,29 +1851,36 @@ fn detail_table_row(
             )
         })
         .when(view.wristband_table.shows(Column::Quantity), |this| {
-            this.child(table_number_cell(
-                SharedString::from(i18n::count_format(Lang::En, f64::from(item.quantity))),
-                px(100.),
-                cx,
-            ))
+            this.child(
+                table_number_cell(
+                    SharedString::from(i18n::count_format(Lang::En, f64::from(item.quantity))),
+                    px(100.),
+                    cx,
+                )
+                .id(SharedString::from(format!(
+                    "detail-row-quantity-{}",
+                    item.id
+                )))
+                .test_support(),
+            )
         })
         .when(view.wristband_table.shows(Column::Status), |this| {
             this.child(
                 div()
+                    .id(SharedString::from(format!("detail-row-status-{}", item.id)))
+                    .test_support()
                     .w(px(130.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_start()
+                    .when(view.wristband_table.shows(Column::Quantity), |cell| {
+                        cell.ml_3()
+                    })
                     .child(wristband_status_badge(item.status, cx)),
             )
         })
-        .child(deletion::row_delete(
-            TableKind::Wristbands,
-            &item.id,
-            &item.name,
-            shell,
-        ))
+        .child(wristband_row_menu(item, view, shell))
 }
 
 fn detail_table_card(
@@ -1703,6 +1893,17 @@ fn detail_table_card(
     let visible = view.wristband_table.visible_rows(items);
     let ids = visible.iter().map(|item| item.id.clone()).collect();
     let muted = cx.theme().muted_foreground;
+    let archived = view.show_archived_wristbands;
+    let has_archived = view.open_project.is_some_and(|project| {
+        view.wristbands
+            .iter()
+            .any(|item| item.project_id == project.id && item.archived)
+    });
+    let has_any = view.open_project.is_some_and(|project| {
+        view.wristbands
+            .iter()
+            .any(|item| item.project_id == project.id)
+    });
 
     div()
         .id("project-detail-table")
@@ -1710,8 +1911,53 @@ fn detail_table_card(
         .flex_col()
         .w_full()
         .child(detail_table_toolbar(view, cx, shell))
+        .when(archived || has_archived, |this| {
+            let toggle_shell = shell.clone();
+            this.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .pb_2()
+                    .text_sm()
+                    .when(archived, |this| {
+                        this.child(control_label("wristband.archived"))
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("detail-archive-view")
+                            .cursor_pointer()
+                            .when_some(
+                                view.page_focus.filter(|f| f.id == "detail-archive-view"),
+                                |button, focus| button.track_focus(&focus.handle),
+                            )
+                            .ghost()
+                            .small()
+                            .label(control_label(if archived {
+                                "wristband.showCurrent"
+                            } else {
+                                "wristband.showArchived"
+                            }))
+                            .on_click(move |_, _, cx| {
+                                toggle_shell
+                                    .update(cx, |this, cx| this.toggle_archived_wristbands(cx));
+                            }),
+                    ),
+            )
+        })
+        .when_some(view.wristband_archive_error, |this, error| {
+            this.child(
+                div()
+                    .pb_2()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.to_owned()),
+            )
+        })
         .child(
             div()
+                .id("detail-table-card")
+                .test_support()
                 .w_full()
                 .rounded(cx.theme().radius)
                 .border_1()
@@ -1719,23 +1965,60 @@ fn detail_table_card(
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .child(TableKind::Wristbands.header(view.wristband_table, ids, cx, shell))
-                .when(total_rows == 0, |this| {
-                    this.child(
+                .when(total_rows == 0, |p| {
+                    p.child(
                         div()
-                            .h(px(120.))
+                            .h(px(100.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_sm()
                             .text_color(muted)
-                            .child(control_label("projects.detail.noWristbands")),
+                            .child(control_label(if archived {
+                                "wristband.emptyArchived"
+                            } else if has_any {
+                                "wristband.emptyCurrent"
+                            } else {
+                                "projects.detail.noWristbands"
+                            })),
                     )
                 })
-                .children(visible.iter().enumerate().map(|(ix, item)| {
-                    detail_table_row(item, view, ix + 1 == visible.len(), cx, shell)
-                }))
-                .child(TableKind::Wristbands.footer(view.wristband_table, total_rows, cx, shell)),
+                .when(total_rows > 0, |p| {
+                    p.child(
+                        div()
+                            .id("detail-table-scroll")
+                            .overflow_x_scroll()
+                            .w_full()
+                            .child(
+                                div()
+                                    .min_w(px(620.))
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(TableKind::Wristbands.header(
+                                        view.wristband_table,
+                                        ids,
+                                        cx,
+                                        shell,
+                                    ))
+                                    .children(visible.iter().enumerate().map(|(ix, item)| {
+                                        detail_table_row(
+                                            item,
+                                            view,
+                                            ix + 1 == visible.len(),
+                                            cx,
+                                            shell,
+                                        )
+                                    })),
+                            ),
+                    )
+                    .child(TableKind::Wristbands.footer(
+                        view.wristband_table,
+                        total_rows,
+                        cx,
+                        shell,
+                    ))
+                }),
         )
 }
 
@@ -1750,7 +2033,9 @@ fn project_detail_page(
     let items: Vec<&WristbandDto> = view
         .wristbands
         .iter()
-        .filter(|item| item.project_id == project.id)
+        .filter(|item| {
+            item.project_id == project.id && item.archived == view.show_archived_wristbands
+        })
         .collect();
     let total_quantity: u32 = items.iter().map(|item| item.quantity).sum();
     let exported_count = items
@@ -1771,9 +2056,6 @@ fn project_detail_page(
             parts.join(" · ").into()
         }
     };
-    let export_shell = shell.clone();
-    let export_id = project.id.clone();
-    let export_name = suggested_filename(&project.name);
     div()
         .id("project-detail-page")
         .flex_1()
@@ -1784,56 +2066,39 @@ fn project_detail_page(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(16.))
-                .p(px(24.))
+                .gap_4()
+                .p_6()
                 .w_full()
                 .child(
                     div()
                         .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap(px(16.))
-                        .w_full()
+                        .flex_col()
+                        .gap_0p5()
+                        .min_w_0()
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .min_w(px(0.))
-                                .child(
-                                    div()
-                                        .text_2xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child(project.name.clone()),
-                                )
-                                .child(div().text_sm().text_color(muted).child(subtitle)),
+                                .id("project-detail-title")
+                                .test_support()
+                                .text_xl()
+                                .line_height(rems(1.75))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(project.name.clone()),
                         )
                         .child(
-                            Button::new("project-export")
-                                .when_some(
-                                    view.page_focus.filter(|f| f.id == "project-export"),
-                                    |button, f| button.track_focus(&f.handle),
-                                )
-                                .small()
-                                .outline()
-                                .label(control_label("projectFile.export"))
-                                .disabled(view.project_transfer.pending())
-                                .on_click(move |_, _, cx| {
-                                    export_shell.update(cx, |this, cx| {
-                                        this.choose_project_export(
-                                            export_id.clone(),
-                                            &export_name,
-                                            cx,
-                                        )
-                                    })
-                                }),
+                            div()
+                                .id("project-detail-subtitle")
+                                .test_support()
+                                .text_sm()
+                                .line_height(rems(1.25))
+                                .text_color(muted)
+                                .child(subtitle),
                         ),
                 )
                 .child(
                     div()
                         .flex()
-                        .gap(px(16.))
+                        .gap_4()
                         .w_full()
                         .child(detail_stat_card(
                             "detail-wristbands-card",
@@ -1931,95 +2196,58 @@ fn wristband_detail_page(
         }
     };
     let stepper_shell = shell.clone();
-    let continue_shell = shell.clone();
-    let wizard_back_shell = shell.clone();
-    let mut stepper_items: Vec<gpui_kit::AnyElement> = Vec::new();
-    for (ix, step) in WizardStep::ALL.iter().enumerate() {
-        let step = *step;
-        if ix > 0 {
-            stepper_items.push(
-                div()
-                    .flex_1()
-                    .h(px(1.))
-                    .mx(px(4.))
-                    .bg(border)
-                    .flex_shrink_0()
-                    .into_any_element(),
-            );
-        }
-        let is_current = view.wizard_step == step;
-        let is_done = !is_current
-            && match step {
-                WizardStep::Artwork => view.detail_artwork.is_some(),
-                WizardStep::Data => view
-                    .detail_data
-                    .is_some_and(|d| d.source.is_some() && d.row_count > 0),
-                WizardStep::Canvas => view.has_saved_layout && !view.canvas_dirty,
-                WizardStep::Preview => false,
-            };
-        let step_shell = stepper_shell.clone();
-        stepper_items.push(
-            Button::new(("wizard-step", ix))
-                .ghost()
-                .small()
-                .accessibility_label(control_label(step.label_key()))
+    // Controlled from view.wizard_step each render: set_wizard_step's guard
+    // can redirect a click, and the group must show the step it landed on.
+    let steps = ToggleGroup::new("wizard-steps")
+        .outline()
+        .single()
+        .segmented()
+        .children(WizardStep::ALL.iter().enumerate().map(|(ix, step)| {
+            let step = *step;
+            let is_current = view.wizard_step == step;
+            let is_done = !is_current
+                && match step {
+                    WizardStep::Artwork => view.detail_artwork.is_some(),
+                    WizardStep::Data => view
+                        .detail_data
+                        .is_some_and(|d| d.source.is_some() && d.row_count > 0),
+                    WizardStep::Canvas => view.has_saved_layout && !view.canvas_dirty,
+                    WizardStep::Preview => false,
+                };
+            Toggle::new(("wizard-step", ix))
                 .cursor_pointer()
-                .on_click(move |_, _, cx| {
-                    step_shell.update(cx, |this, cx| this.set_wizard_step(step, cx));
+                .when(is_done, |toggle| {
+                    toggle.child(
+                        div()
+                            .id(("step-complete", ix))
+                            .test_support()
+                            .mr_2()
+                            .flex_shrink_0()
+                            .child(Icon::new(CatalogIcon::Check))
+                            .into_any_element(),
+                    )
                 })
-                .child(
-                    div()
-                        .size(px(28.))
-                        .rounded(px(999.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .when(is_current, |this| {
-                            this.bg(cx.theme().primary)
-                                .text_color(cx.theme().primary_foreground)
-                        })
-                        .when(is_done, |this| {
-                            this.bg(cx.theme().secondary_active).text_color(fg)
-                        })
-                        .when(!is_current && !is_done, |this| {
-                            this.border_1().border_color(border).text_color(muted)
-                        })
-                        .child(if is_done {
-                            div()
-                                .id(("step-complete", ix))
-                                .test_support()
-                                .child(Icon::new(CatalogIcon::Check).xsmall())
-                                .into_any_element()
-                        } else {
-                            div()
-                                .text_sm()
-                                .child(SharedString::from(format!("{}", ix + 1)))
-                                .into_any_element()
-                        }),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .when(is_current, |this| this.font_weight(FontWeight::SEMIBOLD))
-                        .text_color(if is_current || is_done { fg } else { muted })
-                        .child(control_label(step.label_key())),
-                )
-                .into_any_element(),
-        );
-    }
+                .label(control_label(step.label_key()))
+                .checked(is_current)
+        }))
+        .on_click(move |states, _, cx| {
+            if let Some(ix) = states.iter().position(|state| *state) {
+                let step = WizardStep::ALL[ix];
+                stepper_shell.update(cx, |this, cx| this.set_wizard_step(step, cx));
+            }
+        });
     let stepper = div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .px(px(24.))
-        .py(px(12.))
+        .gap_2()
+        .px_6()
+        .py_3()
         .w_full()
         .flex_shrink_0()
         .border_b_1()
         .border_color(border)
         .bg(cx.theme().background)
-        .children(stepper_items);
+        .child(steps);
 
     let (scroll_id, content) = match view.wizard_step {
         WizardStep::Artwork => (
@@ -2041,11 +2269,32 @@ fn wristband_detail_page(
     };
     let step_body = div()
         .id(scroll_id)
+        .test_support()
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
+        .when(view.wizard_step == WizardStep::Canvas, |this| {
+            this.overflow_hidden()
+        })
+        .when(view.wizard_step != WizardStep::Canvas, |this| {
+            this.overflow_y_scroll()
+        })
         .w_full()
-        .child(div().p_6().child(content));
+        .child(
+            div()
+                .when(view.wizard_step == WizardStep::Canvas, |this| {
+                    this.p_0().h_full().flex().flex_col()
+                })
+                .when(view.wizard_step == WizardStep::Artwork, |this| {
+                    this.p_6().h_full().flex().flex_col()
+                })
+                .when(view.wizard_step == WizardStep::Data, |this| {
+                    this.p_6().min_h_full().flex().flex_col()
+                })
+                .when(view.wizard_step == WizardStep::Preview, |this| {
+                    this.p_6().min_h_full().flex().flex_col()
+                })
+                .child(content),
+        );
 
     div()
         .id("wristband-detail-page")
@@ -2060,96 +2309,49 @@ fn wristband_detail_page(
         .w_full()
         .bg(cx.theme().background)
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .px(px(24.))
-                .pt(px(24.))
-                .pb(px(24.))
-                .w_full()
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap(px(16.))
-                        .w_full()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .min_w(px(0.))
-                                .child(
-                                    div()
-                                        .text_2xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(fg)
-                                        .child(SharedString::from(item.name.clone())),
-                                )
-                                .child(div().text_sm().text_color(muted).child(subtitle)),
-                        ),
-                ),
+            div().px_6().pt_6().pb_4().w_full().flex_shrink_0().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("wristband-detail-title")
+                            .test_support()
+                            .text_xl()
+                            .line_height(rems(1.75))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(SharedString::from(item.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("wristband-detail-subtitle")
+                            .test_support()
+                            .text_sm()
+                            .line_height(rems(1.25))
+                            .text_color(muted)
+                            .child(subtitle),
+                    ),
+            ),
         )
         .child(stepper)
         .child(step_body)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(24.))
-                .py(px(12.))
-                .w_full()
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(border)
-                .bg(cx.theme().background)
-                .when(view.wizard_step != WizardStep::Artwork, |this| {
-                    this.child(
-                        Button::new("wizard-back")
-                            .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .icon(CatalogIcon::ArrowLeft)
-                            .label(control_label("wizard.back"))
-                            .on_click(move |_, _, cx| {
-                                wizard_back_shell.update(cx, |this, cx| this.back_wizard(cx));
-                            }),
-                    )
-                })
-                .child(div().flex_1())
-                .when(view.wizard_step != WizardStep::Preview, |this| {
-                    this.child(
-                        Button::new("wizard-continue")
-                            .primary()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .label(control_label("wizard.continue"))
-                            .icon(CatalogIcon::ArrowRight)
-                            .on_click(move |_, _, cx| {
-                                continue_shell.update(cx, |this, cx| {
-                                    this.continue_wizard(cx);
-                                });
-                            }),
-                    )
-                }),
-        )
 }
 
 struct PageView<'a> {
     records: &'a Entity<records::Records>,
-    compact_projects: bool,
+    compact_projects_chart: bool,
     delete_error: Option<&'a str>,
     page_focus: Option<&'a PageFocus>,
     project_transfer: &'a ProjectTransfer,
+    show_archived_projects: bool,
+    project_archive_error: Option<&'a str>,
+    show_archived_wristbands: bool,
+    wristband_archive_error: Option<&'a str>,
     section: SidebarSection,
+    theme: ThemeChoice,
     dashboard: Option<&'a DashboardOverview>,
     projects: &'a [ProjectDto],
     range: ChartRange,
@@ -2161,6 +2363,7 @@ struct PageView<'a> {
     detail_artwork: Option<&'a ArtworkDto>,
     detail_data: Option<&'a DataDto>,
     detail_rows: &'a [RowDto],
+    data_page: usize,
     pending_artwork: Option<&'a PendingArtwork>,
     pending_fit: ArtworkFitDto,
     pending_data: Option<&'a PendingDataImport>,
@@ -2169,6 +2372,7 @@ struct PageView<'a> {
     generator_error: Option<&'static str>,
     data_create_open: bool,
     data_create_kind: DataCreateKind,
+    data_create_drafts: &'a [ColumnInput],
     data_column_name_input: &'a Entity<InputState>,
     data_prefix_input: &'a Entity<InputState>,
     data_length_input: &'a Entity<InputState>,
@@ -2176,50 +2380,159 @@ struct PageView<'a> {
     data_start_input: &'a Entity<InputState>,
     data_value_input: &'a Entity<InputState>,
     canvas_elements: &'a [ElementDto],
+    canvas_values: &'a HashMap<String, String>,
     canvas_selected: Option<usize>,
+    canvas_selection: Vec<usize>,
+    canvas_backdrop: Option<&'a Arc<Image>>,
     canvas_preview: Option<&'a Arc<Image>>,
-    canvas_problems: &'a [MessageDto],
     canvas_error: Option<&'a str>,
     canvas_locked: bool,
     canvas_dirty: bool,
     has_saved_layout: bool,
-    canvas_add_open: bool,
     canvas_bounds: &'a Rc<RefCell<Option<Bounds<Pixels>>>>,
-    canvas_x_input: &'a Entity<InputState>,
-    canvas_y_input: &'a Entity<InputState>,
-    canvas_w_input: &'a Entity<InputState>,
     canvas_zoom: f64,
     canvas_pan: (f64, f64),
     canvas_tool: CanvasTool,
     canvas_context: Option<CanvasContext>,
     canvas_panning: bool,
+    canvas_dragging: bool,
     canvas_viewport_bounds: &'a Rc<RefCell<Option<Bounds<Pixels>>>>,
+    canvas_inspector_space: Pixels,
     canvas_editor_bounds: &'a Rc<RefCell<Option<Bounds<Pixels>>>>,
+    canvas_size_input: &'a Entity<InputState>,
+    canvas_color_state: &'a Entity<ColorPickerState>,
+    canvas_snap_object: bool,
+    canvas_snap_guide: bool,
+    canvas_snap_page: bool,
+    canvas_grid_visible: bool,
+    canvas_grid_spacing_mm: f64,
+    canvas_snap_x: Option<f64>,
+    canvas_snap_y: Option<f64>,
+    canvas_rotating: Option<usize>,
+    canvas_guides: &'a [GuideDto],
+    canvas_guide_draft: Option<GuideDto>,
+    canvas_space_held: bool,
+    canvas_eyedropper: bool,
+    canvas_color_open: bool,
+    canvas_color_bounds: &'a Rc<RefCell<Option<Bounds<Pixels>>>>,
+    canvas_focus: &'a gpui_kit::FocusHandle,
+    canvas_clipboard_empty: bool,
     wizard_step: WizardStep,
     merge_preview: Option<&'a Arc<Image>>,
-    merge_problems: &'a [MessageDto],
+    preview_sheet: usize,
     print_busy: bool,
-    reprint_sheet_input: &'a Entity<InputState>,
     merge_plan: Option<&'a GeneratePlanDto>,
-    merge_error: Option<&'a str>,
-    merge_result: Option<&'a str>,
+}
+
+fn settings_page(
+    view: &PageView,
+    cx: &App,
+    shell: &Entity<Shell>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let theme = cx.theme();
+    div()
+        .id("settings-page-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .id("settings-page")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .p_6()
+                .w_full()
+                .child(
+                    div()
+                        .text_xl()
+                        .line_height(rems(1.75))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(control_label(SidebarSection::Settings.title_key())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(control_label("settings.theme")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_1()
+                                .rounded(theme.radius)
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.group_box)
+                                .children(
+                                    [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark]
+                                        .into_iter()
+                                        .map(|choice| {
+                                            let hover = cx.theme().muted.opacity(0.5);
+                                            let row_shell = shell.clone();
+                                            let radio_shell = shell.clone();
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "settings-theme-{}",
+                                                    choice.code()
+                                                )))
+                                                .test_support()
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .px_3()
+                                                .py_2()
+                                                .rounded(theme.radius)
+                                                .when(choice == view.theme, |this| {
+                                                    this.bg(cx.theme().muted)
+                                                })
+                                                .hover(move |style| style.bg(hover))
+                                                .on_click(move |_, window, cx| {
+                                                    row_shell.update(cx, |s, cx| {
+                                                        s.set_theme(choice, window, cx)
+                                                    })
+                                                })
+                                                .child(
+                                                    Radio::new(SharedString::from(format!(
+                                                        "settings-theme-radio-{}",
+                                                        choice.code()
+                                                    )))
+                                                    .cursor_pointer()
+                                                    .label(theme_label(choice))
+                                                    .checked(choice == view.theme)
+                                                    .on_click(move |_, window, cx| {
+                                                        radio_shell.update(cx, |s, cx| {
+                                                            s.set_theme(choice, window, cx)
+                                                        })
+                                                    }),
+                                                )
+                                        }),
+                                ),
+                        ),
+                ),
+        )
 }
 
 fn workspace_page(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
     let page = match (view.section, view.open_project, view.open_wristband) {
-        (SidebarSection::Projects, _, Some(band)) => fade_in(
-            wristband_detail_page(view, band, cx, shell),
-            format!("wristband-page-fade-{}", band.id),
-        )
-        .into_any_element(),
-        (SidebarSection::Projects, Some(project), _) => fade_in(
-            project_detail_page(view, project, cx, shell),
-            format!("project-page-fade-{}", project.id),
-        )
-        .into_any_element(),
-        (SidebarSection::Projects, None, None) => {
-            fade_in(projects_page(view, cx, shell), "projects-page-fade").into_any_element()
+        (SidebarSection::Projects, _, Some(band)) => {
+            wristband_detail_page(view, band, cx, shell).into_any_element()
         }
+        (SidebarSection::Projects, Some(project), _) => {
+            project_detail_page(view, project, cx, shell).into_any_element()
+        }
+        (SidebarSection::Projects, None, None) => projects_page(view, cx, shell).into_any_element(),
+        (SidebarSection::Settings, _, _) => settings_page(view, cx, shell).into_any_element(),
         _ => view.records.clone().into_any_element(),
     };
     div()
@@ -2260,39 +2573,47 @@ impl Shell {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let background = cx.theme().background;
-        let hover = cx.theme().secondary_hover;
+        let ring = cx.theme().ring;
+        let hover = cx.theme().muted.opacity(0.5);
         let cancel_shell = shell.clone();
         let create_shell = shell.clone();
         let organizer_shell = shell.clone();
         let chevron_shell = shell.clone();
+        let editing = matches!(self.project_form, Some(ProjectForm::Edit(_)));
 
-        // Every field shares the same 28px bordered control as the toolbar
-        // buttons and the table search box; the organizer field adds a
-        // combobox dropdown of existing organizers around the same box.
-        let control = |input: &Entity<InputState>| {
-            Input::new(input)
-                .small()
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false)
-        };
-        let field = |label: SharedString, input: &Entity<InputState>| {
+        // Fields use the kit default (medium) input; the organizer field
+        // adds a combobox dropdown around a surface of the same height.
+        let control = |input: &Entity<InputState>| Input::new(input);
+        let field = |label: SharedString, required: bool, input: &Entity<InputState>| {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap_0p5()
                 .w_full()
-                .child(div().text_xs().text_color(muted).child(label))
                 .child(
                     div()
-                        .w_full()
-                        .h(px(28.))
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(background)
+                        .gap_0p5()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .child(label)
+                        .when(required, |label| {
+                            label.child(
+                                div()
+                                    .id("project-name-required-mark")
+                                    .test_support()
+                                    .text_color(cx.theme().danger)
+                                    .child(control_label("projects.panel.requiredMark")),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("project-name-field")
+                        .test_support()
+                        .w_full()
                         .child(control(input)),
                 )
         };
@@ -2311,7 +2632,7 @@ impl Shell {
             .id("organizer-menu")
             .occlude()
             .absolute()
-            .top(px(34.))
+            .top(rems(2.375))
             .left_0()
             .right_0()
             .max_h(px(240.))
@@ -2335,7 +2656,7 @@ impl Shell {
                     .items_center()
                     .h(px(30.))
                     .px(px(8.))
-                    .rounded(px(6.))
+                    .rounded(cx.theme().radius)
                     .cursor_pointer()
                     .text_sm()
                     .text_color(fg)
@@ -2350,38 +2671,33 @@ impl Shell {
         let description_field = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap_0p5()
             .w_full()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(muted)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
                     .child(control_label("projects.panel.description")),
             )
             .child(
                 div()
+                    .id("project-description-field")
+                    .test_support()
                     .w_full()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(background)
-                    .child(
-                        Textarea::new(&self.project_description_input)
-                            .small()
-                            .appearance(false)
-                            .bordered(false)
-                            .h(px(76.)),
-                    ),
+                    .child(Textarea::new(&self.project_description_input).h(rems(4.75))),
             );
+        let organizer_focus = self.project_organizer_input.read(cx).focus_handle(cx);
         let organizer_field = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap_0p5()
             .w_full()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(muted)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
                     .child(control_label("projects.panel.organizer")),
             )
             .child(
@@ -2391,19 +2707,29 @@ impl Shell {
                     .child(
                         div()
                             .id("project-organizer-field")
+                            .test_support()
+                            .track_focus(&organizer_focus)
+                            .focus_visible(move |style| style.border_color(ring))
                             .w_full()
-                            .h(px(28.))
+                            .h_8()
                             .flex()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(cx.theme().radius)
                             .border_1()
-                            .border_color(border)
-                            .bg(background)
+                            .border_color(cx.theme().input)
+                            .bg(cx.theme().input_background())
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
                                 organizer_shell.update(cx, |this, cx| this.open_organizer_menu(cx));
                             })
-                            .child(div().flex_1().child(control(&self.project_organizer_input)))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.project_organizer_input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false),
+                                ),
+                            )
                             .child(
                                 div()
                                     .id("project-organizer-toggle")
@@ -2429,10 +2755,7 @@ impl Shell {
                             ),
                     )
                     .when(self.organizer_open && !matches.is_empty(), |this| {
-                        this.child(
-                            deferred(fade_in(organizer_panel, "organizer-menu-fade"))
-                                .with_priority(2),
-                        )
+                        this.child(deferred(organizer_panel).with_priority(2))
                     }),
             );
 
@@ -2442,75 +2765,95 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .p(px(20.))
             .child(
                 div()
+                    .flex_1()
+                    .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap_4()
+                    .p_6()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(control_label("projects.panel.newTitle")),
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .id("project-form-title")
+                                    .test_support()
+                                    .text_xl()
+                                    .line_height(rems(1.75))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(control_label(if editing {
+                                        "projects.editTitle"
+                                    } else {
+                                        "projects.panel.newTitle"
+                                    })),
+                            )
+                            .when(!editing, |this| {
+                                this.child(
+                                    div()
+                                        .id("project-form-description")
+                                        .test_support()
+                                        .text_sm()
+                                        .line_height(rems(1.25))
+                                        .text_color(muted)
+                                        .child(control_label("projects.panel.newDescription")),
+                                )
+                            }),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(control_label("projects.panel.newDescription")),
-                    ),
+                    .child(field(
+                        control_label("projects.panel.name"),
+                        true,
+                        &self.project_name_input,
+                    ))
+                    .child(description_field)
+                    .child(organizer_field)
+                    .when_some(self.project_form_error.as_deref(), |this, message| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(SharedString::from(message.to_owned())),
+                        )
+                    })
+                    .child(div().flex_1()),
             )
-            .child(field(
-                control_label("projects.panel.name"),
-                &self.project_name_input,
-            ))
-            .child(description_field)
-            .child(organizer_field)
-            .when_some(self.new_project_error.as_deref(), |this, message| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(message.to_owned())),
-                )
-            })
-            .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap_2()
                     .w_full()
+                    .px_6()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(border)
+                    .bg(background)
                     .child(
                         Button::new("project-form-cancel")
                             .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
                             .cursor_pointer()
-                            .px(px(12.))
                             .label(control_label("common.cancel"))
                             .on_click(move |_, _, cx| {
-                                cancel_shell.update(cx, |this, cx| this.cancel_new_project(cx));
+                                cancel_shell.update(cx, |this, cx| this.cancel_project_form(cx));
                             }),
                     )
                     .child(
                         Button::new("project-form-create")
                             .primary()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
                             .cursor_pointer()
-                            .px(px(12.))
-                            .label(control_label("projects.panel.create"))
+                            .label(control_label(if editing {
+                                "common.save"
+                            } else {
+                                "projects.panel.create"
+                            }))
                             .on_click(move |_, window, cx| {
-                                create_shell.update(cx, |this, cx| {
-                                    this.create_project_from_form(window, cx)
-                                });
+                                create_shell
+                                    .update(cx, |this, cx| this.save_project_from_form(window, cx));
                             }),
                     ),
             )
@@ -2520,65 +2863,48 @@ impl Shell {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let background = cx.theme().background;
-        let hover = cx.theme().secondary_hover;
+        let ring = cx.theme().ring;
+        let hover = cx.theme().muted.opacity(0.5);
         let cancel_shell = shell.clone();
         let create_shell = shell.clone();
         let material_shell = shell.clone();
         let material_chevron_shell = shell.clone();
+        let editing = matches!(self.wristband_form, Some(WristbandForm::Edit(_)));
 
-        let control = |input: &Entity<InputState>| {
-            Input::new(input)
-                .small()
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false)
-        };
-        let field = |label: SharedString, input: &Entity<InputState>| {
+        let control = |input: &Entity<InputState>| Input::new(input);
+        let field = |id: &'static str, label: SharedString, input: &Entity<InputState>| {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap_0p5()
                 .w_full()
-                .child(div().text_xs().text_color(muted).child(label))
                 .child(
                     div()
-                        .w_full()
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(background)
-                        .child(control(input)),
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .child(label),
                 )
+                .child(div().id(id).test_support().w_full().child(control(input)))
         };
         let description_field = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap_0p5()
             .w_full()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(muted)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
                     .child(control_label("projects.panel.description")),
             )
             .child(
                 div()
+                    .id("wristband-description-field")
+                    .test_support()
                     .w_full()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(background)
-                    .child(
-                        Textarea::new(&self.wristband_description_input)
-                            .small()
-                            .appearance(false)
-                            .bordered(false)
-                            .h(px(76.)),
-                    ),
+                    .child(Textarea::new(&self.wristband_description_input).h(rems(4.75))),
             );
         let material_query = self
             .wristband_material_input
@@ -2596,7 +2922,7 @@ impl Shell {
             .id("material-menu")
             .occlude()
             .absolute()
-            .top(px(34.))
+            .top(rems(2.375))
             .left_0()
             .right_0()
             .max_h(px(240.))
@@ -2620,7 +2946,7 @@ impl Shell {
                     .items_center()
                     .h(px(30.))
                     .px(px(8.))
-                    .rounded(px(6.))
+                    .rounded(cx.theme().radius)
                     .cursor_pointer()
                     .text_sm()
                     .text_color(fg)
@@ -2632,15 +2958,17 @@ impl Shell {
                     })
                     .child(name.clone())
             }));
+        let material_focus = self.wristband_material_input.read(cx).focus_handle(cx);
         let material_field = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap_0p5()
             .w_full()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(muted)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
                     .child(control_label("projects.table.material")),
             )
             .child(
@@ -2650,22 +2978,28 @@ impl Shell {
                     .child(
                         div()
                             .id("wristband-material-field")
+                            .test_support()
+                            .track_focus(&material_focus)
+                            .focus_visible(move |style| style.border_color(ring))
                             .w_full()
-                            .h(px(28.))
+                            .h_8()
                             .flex()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(cx.theme().radius)
                             .border_1()
-                            .border_color(border)
-                            .bg(background)
+                            .border_color(cx.theme().input)
+                            .bg(cx.theme().input_background())
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
                                 material_shell.update(cx, |this, cx| this.open_material_menu(cx));
                             })
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(control(&self.wristband_material_input)),
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.wristband_material_input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false),
+                                ),
                             )
                             .child(
                                 div()
@@ -2691,10 +3025,7 @@ impl Shell {
                             ),
                     )
                     .when(self.material_open && !material_matches.is_empty(), |this| {
-                        this.child(
-                            deferred(fade_in(material_panel, "material-menu-fade"))
-                                .with_priority(2),
-                        )
+                        this.child(deferred(material_panel).with_priority(2))
                     }),
             );
 
@@ -2707,8 +3038,8 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
-                    .p(px(20.))
+                    .gap_4()
+                    .p_6()
                     .w_full()
                     .child(
                         div()
@@ -2717,39 +3048,57 @@ impl Shell {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .id("wristband-form-title")
+                                    .test_support()
+                                    .text_xl()
+                                    .line_height(rems(1.75))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(control_label("projects.detail.newWristband")),
+                                    .child(control_label(if editing {
+                                        "wristband.editTitle"
+                                    } else {
+                                        "projects.detail.newWristband"
+                                    })),
                             )
                             .child(
-                                div().text_xs().text_color(muted).child(
-                                    self.open_project
-                                        .as_ref()
-                                        .and_then(|id| self.projects.iter().find(|p| &p.id == id))
-                                        .map(|p| p.name.clone())
-                                        .unwrap_or_default(),
-                                ),
+                                div()
+                                    .id("wristband-form-subtitle")
+                                    .test_support()
+                                    .text_sm()
+                                    .line_height(rems(1.25))
+                                    .text_color(muted)
+                                    .child(
+                                        self.open_project
+                                            .as_ref()
+                                            .and_then(|id| {
+                                                self.projects.iter().find(|p| &p.id == id)
+                                            })
+                                            .map(|p| p.name.clone())
+                                            .unwrap_or_default(),
+                                    ),
                             ),
                     )
                     .child(field(
+                        "wristband-name-field",
                         control_label("projects.panel.name"),
                         &self.wristband_name_input,
                     ))
                     .child(description_field)
                     .child(field(
+                        "wristband-category-field",
                         control_label("error.label.category"),
                         &self.wristband_category_input,
                     ))
                     .child(material_field)
                     .child(field(
+                        "wristband-quantity-field",
                         control_label("projects.table.quantity"),
                         &self.wristband_quantity_input,
                     ))
                     .when_some(self.wristband_error.as_deref(), |this, error| {
                         this.child(
                             div()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(cx.theme().danger)
                                 .child(error.to_owned()),
                         )
@@ -2759,15 +3108,11 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(px(8.))
+                            .gap_2()
                             .child(
                                 Button::new("wristband-form-cancel")
                                     .outline()
-                                    .small()
-                                    .h(px(28.))
-                                    .rounded(px(6.))
                                     .cursor_pointer()
-                                    .px(px(12.))
                                     .label(control_label("common.cancel"))
                                     .on_click(move |_, _, cx| {
                                         cancel_shell
@@ -2777,15 +3122,15 @@ impl Shell {
                             .child(
                                 Button::new("wristband-form-create")
                                     .primary()
-                                    .small()
-                                    .h(px(28.))
-                                    .rounded(px(6.))
                                     .cursor_pointer()
-                                    .px(px(12.))
-                                    .label(control_label("projects.detail.createWristband"))
+                                    .label(control_label(if editing {
+                                        "common.save"
+                                    } else {
+                                        "projects.detail.createWristband"
+                                    }))
                                     .on_click(move |_, window, cx| {
                                         create_shell.update(cx, |this, cx| {
-                                            this.create_wristband_from_form(window, cx);
+                                            this.save_wristband_from_form(window, cx);
                                         });
                                     }),
                             ),
@@ -2794,10 +3139,31 @@ impl Shell {
     }
 
     fn render_panel(&self, width: f32, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
+        let body = if self.project_form.is_some() {
+            self.render_project_form(cx, shell).into_any_element()
+        } else if self.wristband_form.is_some() {
+            self.render_wristband_form(cx, shell).into_any_element()
+        } else if self.preview_panel_content() {
+            self.render_preview_panel(cx, shell).into_any_element()
+        } else {
+            panel_empty(cx).into_any_element()
+        };
+        self.panel_frame("app-panel", width, cx, shell, body)
+    }
+
+    fn panel_frame(
+        &self,
+        id: &'static str,
+        width: f32,
+        cx: &App,
+        shell: &Entity<Shell>,
+        body: impl IntoElement,
+    ) -> impl IntoElement {
         let handle_shell = shell.clone();
 
         div()
-            .id("app-panel")
+            .id(id)
+            .test_support()
             .relative()
             .w(px(width))
             .h_full()
@@ -2807,15 +3173,7 @@ impl Shell {
             .bg(cx.theme().background)
             .border_l_1()
             .border_color(cx.theme().border)
-            .when(self.show_new_project_form, |panel| {
-                panel.child(self.render_project_form(cx, shell))
-            })
-            .when(self.show_wristband_form, |panel| {
-                panel.child(self.render_wristband_form(cx, shell))
-            })
-            .when(!self.panel_has_content(), |panel| {
-                panel.child(panel_empty(cx))
-            })
+            .child(body)
             .child(
                 div()
                     .id("panel-resize-handle")
@@ -2874,6 +3232,23 @@ fn connection_indicator(cx: &App, overlay: &Entity<TooltipOverlay>) -> impl Into
         })
 }
 
+fn dialog_action_button(
+    button: Button,
+    id: &'static str,
+    action: impl gpui_kit::Action,
+    window: &mut Window,
+    cx: &mut App,
+) -> Button {
+    let focus = window
+        .use_keyed_state(id, cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    button
+        .cursor_pointer()
+        .track_focus(&focus)
+        .on_click(move |_, window, cx| focus.dispatch_action(&action, window, cx))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn icon_button(
     cx: &App,
@@ -2912,12 +3287,13 @@ fn icon_button(
         .id(id)
         .role(gpui_kit::Role::Button)
         .aria_label(aria_label)
+        .test_support()
         .occlude()
         .flex()
         .justify_center()
         .items_center()
         .w(CONTROL_WIDTH)
-        .h(TITLE_BAR_H)
+        .h(TITLE_BAR_H - TITLE_BAR_BORDER_H)
         .flex_shrink_0()
         .cursor_pointer()
         .text_color(cx.theme().foreground)
@@ -2947,6 +3323,9 @@ fn icon_button(
             this.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
                 .active(move |style| style.bg(active_bg).text_color(hover_fg))
         })
+        .when(!is_window_control, |this| {
+            this.hover(move |style| style.bg(cx.theme().muted.opacity(0.5)))
+        })
         .on_prepaint(move |bounds, _, _| {
             *prepaint_bounds.borrow_mut() = Some(bounds);
         })
@@ -2969,7 +3348,7 @@ fn icon_button(
                 }
             });
         })
-        .child(icon.small().cursor_pointer())
+        .child(icon.cursor_pointer())
 }
 
 fn title_bar_separator(_cx: &App) -> impl IntoElement {
@@ -2985,9 +3364,9 @@ fn nav_button(
 ) -> gpui_kit::AnyElement {
     Button::new(id)
         .ghost()
-        .small()
         .icon(icon)
         .disabled(!enabled)
+        .when(enabled, |button| button.cursor_pointer())
         .accessibility_label(tooltip.clone())
         .tooltip(tooltip)
         .on_click(move |_, window, cx| on_click(window, cx))
@@ -3077,6 +3456,14 @@ struct NavBarData {
     search_hits: Vec<NavSearchHit>,
 }
 
+fn nav_field_surface(cx: &App) -> gpui_kit::Div {
+    div()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+}
+
 /// Navigation bar under the title bar, after the reference shell:
 /// Back/Forward arrows, a breadcrumb address area (ancestor
 /// segments navigate), and a global search box on the right
@@ -3085,7 +3472,7 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
-    let hover_bg = cx.theme().secondary_hover;
+    let hover_bg = cx.theme().muted.opacity(0.5);
     let back_shell = shell.clone();
     let forward_shell = shell.clone();
 
@@ -3134,34 +3521,74 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
     for (ix, (label, target)) in crumbs.iter().enumerate() {
         if ix > 0 {
             crumb_items.push(
-                Icon::new(CatalogIcon::ChevronRight)
-                    .xsmall()
-                    .text_color(muted)
+                div()
+                    .id(("nav-chevron", ix))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .h_full()
                     .flex_shrink_0()
+                    .child(
+                        Icon::new(CatalogIcon::ChevronRight)
+                            .small()
+                            .text_color(muted),
+                    )
                     .into_any_element(),
             );
         }
         let segment = if let Some(location) = target {
             let location = location.clone();
             let shell = shell.clone();
-            Button::new(("nav-crumb", ix))
+            let button = Button::new(("nav-crumb", ix))
+                .cursor_pointer()
                 .ghost()
-                .small()
+                .min_w_0()
+                .h_full()
                 .when(ix == 0, |b| {
-                    b.icon(CatalogIcon::House)
+                    b.small()
+                        .w_full()
+                        .icon(CatalogIcon::House)
                         .accessibility_label(control_label("nav.home"))
                 })
-                .when(ix != 0, |b| b.label(label.clone()))
+                .when(ix != 0, |b| b.px_1().label(label.clone()))
+                .when(ix == 1, |b| b.flex_shrink_0())
+                .when(ix > 1, |b| b.max_w(relative(0.4)).tooltip(label.clone()))
                 .on_click(move |_, _, cx| {
                     shell.update(cx, |s, cx| s.navigate_to(location.clone(), cx))
-                })
-                .into_any_element()
+                });
+            if ix == 0 {
+                div()
+                    .h_full()
+                    .aspect_square()
+                    .flex_shrink_0()
+                    .child(button)
+                    .into_any_element()
+            } else {
+                button.into_any_element()
+            }
         } else {
             div()
-                .text_sm()
-                .truncate()
-                .text_color(fg)
-                .child(label.clone())
+                .id(("nav-crumb", ix))
+                .test_support()
+                .aria_label(label.clone())
+                .flex()
+                .items_center()
+                .h_full()
+                .px_1()
+                .min_w_0()
+                .when(ix > 1, |item| {
+                    let label = label.clone();
+                    item.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .line_height(relative(1.25))
+                        .text_color(fg)
+                        .child(label.clone()),
+                )
                 .into_any_element()
         };
         crumb_items.push(segment);
@@ -3184,7 +3611,7 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
                 .gap(px(8.))
                 .px(px(8.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(cx.theme().radius)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
                 .on_click(move |_, _, cx| {
@@ -3261,47 +3688,45 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
         )
         .child(
             div()
+                .id("nav-breadcrumb")
+                .test_support()
+                .relative()
                 .flex()
                 .items_center()
-                .h(px(32.))
+                .h_8()
+                .p_1()
+                .gap_1()
                 .flex_1()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(cx.theme().secondary)
+                .min_w_0()
+                // Paint the border without subtracting it from the equal insets.
+                .child(nav_field_surface(cx).absolute().inset_0())
                 .children(crumb_items),
         )
         .child(
             div()
                 .relative()
-                .w(px(300.))
+                .w_64()
                 .flex_shrink_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    div()
+                    nav_field_surface(cx)
                         .id("nav-search")
+                        .test_support()
                         .flex()
                         .items_center()
                         .gap(px(3.))
-                        .px(px(8.))
+                        .px_2()
                         .w_full()
-                        .h(px(32.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(cx.theme().secondary)
+                        .h_8()
                         .child(
                             Icon::new(CatalogIcon::Search)
-                                .small()
                                 .text_color(muted)
                                 .flex_shrink_0(),
                         )
                         .child(
                             div().flex_1().min_w(px(0.)).child(
                                 Input::new(&data.search_input)
-                                    .small()
+                                    .aria_label(control_label("nav.searchLabel"))
                                     .appearance(false)
                                     .bordered(false)
                                     .focus_bordered(false),
@@ -3315,7 +3740,8 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
                                 .id("nav-search-results")
                                 .occlude()
                                 .absolute()
-                                .top(px(36.))
+                                .top_full()
+                                .mt_1()
                                 .right_0()
                                 .w(px(320.))
                                 .flex()
@@ -3371,7 +3797,6 @@ fn title_bar_actions(
         .items_center()
         .h_full()
         .flex_shrink_0()
-        .child(appearance_menu(shell, theme))
         .child({
             let sidebar_shell = shell.clone();
             icon_button(
@@ -3417,6 +3842,22 @@ fn title_bar_actions(
                     move |_, cx| panel_shell.update(cx, |this, cx| this.toggle_panel(cx)),
                 )
             })
+        })
+        .child(appearance_menu(shell, theme))
+        .child({
+            let settings_shell = shell.clone();
+            let settings = control_label("nav.settings");
+            Button::new("window-settings")
+                .cursor_pointer()
+                .ghost()
+                .w(CONTROL_WIDTH)
+                .h(TITLE_BAR_H - TITLE_BAR_BORDER_H)
+                .icon(CatalogIcon::Settings)
+                .accessibility_label(settings.clone())
+                .tooltip(settings)
+                .on_click(move |_, _, cx| {
+                    settings_shell.update(cx, |s, cx| s.open_section(SidebarSection::Settings, cx))
+                })
         })
         .child(title_bar_separator(cx))
         .child(icon_button(
@@ -3477,6 +3918,7 @@ pub struct Shell {
     detail_artwork: Option<ArtworkDto>,
     detail_data: Option<DataDto>,
     detail_rows: Vec<RowDto>,
+    data_page: usize,
     pending_artwork: Option<PendingArtwork>,
     pending_fit: ArtworkFitDto,
     pending_data: Option<PendingDataImport>,
@@ -3485,6 +3927,7 @@ pub struct Shell {
     generator_error: Option<&'static str>,
     data_create_open: bool,
     data_create_kind: DataCreateKind,
+    data_create_drafts: Vec<ColumnInput>,
     data_column_name_input: Entity<InputState>,
     data_prefix_input: Entity<InputState>,
     data_length_input: Entity<InputState>,
@@ -3495,34 +3938,78 @@ pub struct Shell {
     canvas_saved: Vec<ElementDto>,
     canvas_drafts: HashMap<String, CanvasDraft>,
     canvas_selected: Option<usize>,
+    canvas_extra_selection: Vec<usize>,
+    canvas_values: HashMap<String, String>,
+    canvas_backdrop: Option<(ArtworkDto, Arc<Image>)>,
     canvas_preview: Option<Arc<Image>>,
     canvas_problems: Vec<MessageDto>,
     canvas_error: Option<String>,
-    canvas_add_open: bool,
+    canvas_panel_width: f32,
+    canvas_panel_hidden: bool,
     canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     canvas_drag: Option<CanvasDrag>,
     canvas_x_input: Entity<InputState>,
     canvas_y_input: Entity<InputState>,
     canvas_w_input: Entity<InputState>,
+    canvas_size_input: Entity<InputState>,
+    canvas_rotation_input: Entity<InputState>,
     _canvas_x_observe: Subscription,
     _canvas_y_observe: Subscription,
     _canvas_w_observe: Subscription,
+    _canvas_size_observe: Subscription,
+    _canvas_rotation_observe: Subscription,
     _canvas_x_subscribe: Subscription,
     _canvas_y_subscribe: Subscription,
     _canvas_w_subscribe: Subscription,
+    _canvas_size_subscribe: Subscription,
+    _canvas_rotation_subscribe: Subscription,
+    canvas_color_state: Entity<ColorPickerState>,
+    _canvas_color_subscribe: Subscription,
+    _canvas_key_intercept: Subscription,
+    _canvas_focus_out: Subscription,
+    _canvas_window_activation: Subscription,
+    canvas_previous_cursor_mode: Option<gpui_kit::CursorHideMode>,
+    canvas_rotation_mode: Option<usize>,
+    canvas_rotate: Option<CanvasRotate>,
+    canvas_snap_x: Option<f64>,
+    canvas_snap_y: Option<f64>,
+    canvas_snap_object: bool,
+    canvas_snap_guide: bool,
+    canvas_snap_page: bool,
+    canvas_grid_visible: bool,
+    canvas_grid_spacing_mm: f64,
+    canvas_guides: Vec<GuideDto>,
+    canvas_saved_guides: Vec<GuideDto>,
+    canvas_undo: Vec<(Vec<ElementDto>, Vec<GuideDto>, Option<usize>)>,
+    canvas_redo: Vec<(Vec<ElementDto>, Vec<GuideDto>, Option<usize>)>,
+    canvas_clipboard: Option<ElementDto>,
+    canvas_paste_count: u32,
+    canvas_guide_drag: Option<CanvasGuideDrag>,
+    canvas_guide_draft: Option<GuideDto>,
+    canvas_space_held: bool,
+    canvas_eyedropper: bool,
+    canvas_color_open: bool,
+    canvas_color_undo_done: bool,
+    canvas_color_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    canvas_focus: gpui_kit::FocusHandle,
     canvas_zoom: f64,
     canvas_pan_x: f64,
     canvas_pan_y: f64,
     canvas_tool: CanvasTool,
     canvas_context: Option<CanvasContext>,
-    canvas_pan_drag: Option<(Point<Pixels>, f64, f64)>,
+    canvas_pan_drag: Option<(MouseButton, Point<Pixels>, f64, f64)>,
     canvas_viewport_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     canvas_editor_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     wizard_step: WizardStep,
     merge_preview: Option<Arc<Image>>,
+    preview_sheet: usize,
     merge_problems: Vec<MessageDto>,
     page_focus: Option<PageFocus>,
     project_transfer: ProjectTransfer,
+    show_archived_projects: bool,
+    project_archive_error: Option<String>,
+    show_archived_wristbands: bool,
+    wristband_archive_error: Option<String>,
     print_outcomes: HashMap<String, Result<String, String>>,
     printing: Option<String>,
     reprint_sheet_input: Entity<InputState>,
@@ -3545,28 +4032,22 @@ pub struct Shell {
     material_open: bool,
     _material_observe: Subscription,
     wristband_error: Option<String>,
-    show_wristband_form: bool,
+    wristband_form: Option<WristbandForm>,
     project_name_input: Entity<InputState>,
     project_description_input: Entity<TextareaState>,
     project_organizer_input: Entity<InputState>,
     organizer_open: bool,
     _organizer_observe: Subscription,
-    show_new_project_form: bool,
-    new_project_error: Option<String>,
+    project_form: Option<ProjectForm>,
+    project_form_error: Option<String>,
     panel_width: f32,
     compact_form: bool,
-    sidebar_epoch: u64,
-    panel_epoch: u64,
-    sidebar_anim_from: f32,
-    panel_anim_from: f32,
     peek_sidebar: bool,
     peek_panel: bool,
     peek_since: Option<(PeekSide, Instant)>,
     peek_pointer: (f32, f32),
     peek_viewport: (f32, f32),
     peek_generation: u64,
-    show_splash: bool,
-    startup_started: Instant,
     panel_resizing: bool,
     panel_resize_start_x: f32,
     panel_resize_start_width: f32,
@@ -3588,11 +4069,11 @@ impl Shell {
             }
         });
         let project_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("projects.panel.namePlaceholder"))
+            InputState::new(window, cx).placeholder(control_label("gpui.projects.namePlaceholder"))
         });
         let project_description_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(control_label("projects.panel.descriptionPlaceholder"))
+                .placeholder(control_label("projects.descriptionPlaceholder"))
         });
         let project_organizer_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -3602,20 +4083,20 @@ impl Shell {
             InputState::new(window, cx).placeholder(control_label("nav.searchPlaceholder"))
         });
         let wristband_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("projects.panel.namePlaceholder"))
+            InputState::new(window, cx).placeholder(control_label("wristband.namePlaceholder"))
         });
         let wristband_description_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(control_label("projects.panel.descriptionPlaceholder"))
+                .placeholder(control_label("wristband.descriptionPlaceholder"))
         });
         let wristband_category_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("error.label.category"))
+            InputState::new(window, cx).placeholder(control_label("wristband.categoryPlaceholder"))
         });
         let wristband_material_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("projects.table.material"))
+            InputState::new(window, cx).placeholder(control_label("wristband.materialPlaceholder"))
         });
         let wristband_quantity_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(control_label("projects.table.quantity"))
+            InputState::new(window, cx).placeholder(control_label("wristband.quantityPlaceholder"))
         });
         let data_column_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(control_label("projects.panel.namePlaceholder"))
@@ -3647,6 +4128,11 @@ impl Shell {
             cx.new(|cx| InputState::new(window, cx).placeholder(control_label("canvas.offsetY")));
         let canvas_w_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(control_label("canvas.width")));
+        let canvas_size_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(control_label("canvas.size")));
+        let canvas_rotation_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(control_label("canvas.rotation")));
+        let canvas_color_state = cx.new(|cx| ColorPickerState::new(window, cx));
         let records = cx.new(|cx| records::Records::new(service.clone(), window, cx));
         let mut this = Self {
             records,
@@ -3670,6 +4156,7 @@ impl Shell {
             detail_artwork: None,
             detail_data: None,
             detail_rows: Vec::new(),
+            data_page: 0,
             pending_artwork: None,
             pending_fit: ArtworkFitDto::Fit,
             pending_data: None,
@@ -3678,6 +4165,7 @@ impl Shell {
             generator_error: None,
             data_create_open: false,
             data_create_kind: DataCreateKind::Uid,
+            data_create_drafts: Vec::new(),
             data_column_name_input,
             data_prefix_input,
             data_length_input,
@@ -3688,21 +4176,60 @@ impl Shell {
             canvas_saved: Vec::new(),
             canvas_drafts: HashMap::new(),
             canvas_selected: None,
+            canvas_extra_selection: Vec::new(),
+            canvas_values: HashMap::new(),
+            canvas_backdrop: None,
             canvas_preview: None,
             canvas_problems: Vec::new(),
             canvas_error: None,
-            canvas_add_open: false,
+            canvas_panel_width: PANEL_MIN_WIDTH,
+            canvas_panel_hidden: false,
             canvas_bounds: Rc::new(RefCell::new(None)),
             canvas_drag: None,
             canvas_x_input,
             canvas_y_input,
             canvas_w_input,
+            canvas_size_input,
+            canvas_rotation_input,
             _canvas_x_observe: Subscription::new(|| {}),
             _canvas_y_observe: Subscription::new(|| {}),
             _canvas_w_observe: Subscription::new(|| {}),
+            _canvas_size_observe: Subscription::new(|| {}),
+            _canvas_rotation_observe: Subscription::new(|| {}),
             _canvas_x_subscribe: Subscription::new(|| {}),
             _canvas_y_subscribe: Subscription::new(|| {}),
             _canvas_w_subscribe: Subscription::new(|| {}),
+            _canvas_size_subscribe: Subscription::new(|| {}),
+            _canvas_rotation_subscribe: Subscription::new(|| {}),
+            canvas_color_state,
+            _canvas_color_subscribe: Subscription::new(|| {}),
+            _canvas_key_intercept: Subscription::new(|| {}),
+            _canvas_focus_out: Subscription::new(|| {}),
+            _canvas_window_activation: Subscription::new(|| {}),
+            canvas_previous_cursor_mode: None,
+            canvas_rotation_mode: None,
+            canvas_rotate: None,
+            canvas_snap_x: None,
+            canvas_snap_y: None,
+            canvas_snap_object: true,
+            canvas_snap_guide: true,
+            canvas_snap_page: true,
+            canvas_grid_visible: false,
+            canvas_grid_spacing_mm: 5.0,
+            canvas_guides: Vec::new(),
+            canvas_saved_guides: Vec::new(),
+            canvas_undo: Vec::new(),
+            canvas_redo: Vec::new(),
+            canvas_clipboard: None,
+            canvas_paste_count: 0,
+            canvas_guide_drag: None,
+            canvas_guide_draft: None,
+            canvas_space_held: false,
+            canvas_eyedropper: false,
+            canvas_color_open: false,
+            canvas_color_undo_done: false,
+            canvas_color_bounds: Rc::new(RefCell::new(None)),
+            canvas_focus: cx.focus_handle(),
             canvas_zoom: 1.0,
             canvas_pan_x: 0.,
             canvas_pan_y: 0.,
@@ -3713,11 +4240,16 @@ impl Shell {
             canvas_editor_bounds: Rc::new(RefCell::new(None)),
             wizard_step: WizardStep::Artwork,
             merge_preview: None,
+            preview_sheet: 0,
             merge_problems: Vec::new(),
             merge_plan: None,
             merge_error: None,
             page_focus: None,
             project_transfer: ProjectTransfer::Idle,
+            show_archived_projects: false,
+            project_archive_error: None,
+            show_archived_wristbands: false,
+            wristband_archive_error: None,
             print_outcomes: HashMap::new(),
             printing: None,
             reprint_sheet_input: cx.new(|cx| {
@@ -3742,28 +4274,22 @@ impl Shell {
             material_open: false,
             _material_observe: Subscription::new(|| {}),
             wristband_error: None,
-            show_wristband_form: false,
+            wristband_form: None,
             project_name_input,
             project_description_input,
             project_organizer_input,
             organizer_open: false,
             _organizer_observe: Subscription::new(|| {}),
-            show_new_project_form: false,
-            new_project_error: None,
+            project_form: None,
+            project_form_error: None,
             panel_width: PANEL_MAX_WIDTH,
             compact_form: false,
-            sidebar_epoch: 0,
-            panel_epoch: 0,
-            sidebar_anim_from: 256.,
-            panel_anim_from: 0.,
             peek_sidebar: false,
             peek_panel: false,
             peek_since: None,
             peek_pointer: (0., 0.),
             peek_viewport: (0., 0.),
             peek_generation: 0,
-            show_splash: !cfg!(test),
-            startup_started: Instant::now(),
             panel_resizing: false,
             panel_resize_start_x: 0.,
             panel_resize_start_width: PANEL_MAX_WIDTH,
@@ -3783,6 +4309,37 @@ impl Shell {
             gpui_kit::KeyBinding::new("ctrl-shift-e", ToggleSidebar, None),
             gpui_kit::KeyBinding::new("ctrl-shift-r", TogglePanel, None),
         ]);
+        // Canvas keybinds run before other dispatch so they also work when
+        // focus sits on a dropdown trigger in the overlay layer, whose
+        // event path never crosses the editor. Unhandled strokes propagate.
+        let key_shell = cx.entity().downgrade();
+        this._canvas_key_intercept = cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(shell) = key_shell.upgrade() else {
+                return;
+            };
+            let mut handled = false;
+            shell.update(cx, |this, cx| {
+                handled = this.canvas_keystroke(&event.keystroke.clone(), window, cx);
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        // GPUI dispatches keyup along the focused element's path only, so a
+        // Space release after focus leaves the editor (e.g. to a dropdown
+        // trigger in the overlay layer) never reaches the editor. End the
+        // temporary pan when focus leaves the editor subtree or the window
+        // deactivates instead of leaving it stuck.
+        let canvas_focus = this.canvas_focus.clone();
+        this._canvas_focus_out = cx.on_focus_out(&canvas_focus, window, |this, _, _, cx| {
+            this.clear_canvas_space_held(cx);
+        });
+        this._canvas_window_activation =
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.clear_canvas_space_held(cx);
+                }
+            });
         this._nav_search_observe = cx.observe(&this.nav_search_input, |this, _entity, cx| {
             this.nav_search_query = this.nav_search_input.read(cx).value().trim().to_string();
             this.nav_search_open = !this.nav_search_query.is_empty();
@@ -3829,38 +4386,33 @@ impl Shell {
                     this.apply_canvas_inputs(true, cx);
                 }
             });
-        this.refresh_overview();
-        this.start_splash(cx);
-        this
-    }
-
-    /// Drives the startup splash frames until its duration elapses.
-    fn start_splash(&self, cx: &mut Context<Self>) {
-        if !self.show_splash {
-            return;
-        }
-        play_startup_sound();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let done = this
-                    .update(cx, |this, cx| {
-                        let done = this.startup_started.elapsed() >= SPLASH_DURATION;
-                        if done {
-                            this.show_splash = false;
-                        }
-                        cx.notify();
-                        done
-                    })
-                    .unwrap_or(true);
-                if done {
-                    break;
+        this._canvas_size_observe = cx.observe(&this.canvas_size_input, |this, _entity, cx| {
+            this.apply_canvas_size(false, cx);
+        });
+        this._canvas_rotation_observe =
+            cx.observe(&this.canvas_rotation_input, |this, _entity, cx| {
+                this.apply_canvas_rotation(false, cx);
+            });
+        this._canvas_size_subscribe =
+            cx.subscribe(&this.canvas_size_input, |this, _entity, event, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.apply_canvas_size(true, cx);
                 }
-            }
-        })
-        .detach();
+            });
+        this._canvas_rotation_subscribe =
+            cx.subscribe(&this.canvas_rotation_input, |this, _entity, event, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.apply_canvas_rotation(true, cx);
+                }
+            });
+        this._canvas_color_subscribe =
+            cx.subscribe(&this.canvas_color_state, |this, _entity, event, cx| {
+                if let ColorPickerEvent::Change(Some(color)) = event {
+                    this.apply_canvas_color(*color, cx);
+                }
+            });
+        this.refresh_overview();
+        this
     }
 
     fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
@@ -3881,17 +4433,137 @@ impl Shell {
         self.material_open = false;
         self.organizer_open = false;
         self.nav_search_open = false;
-        self.canvas_add_open = false;
         self.canvas_context = None;
+        self.canvas_color_open = false;
         cx.notify();
     }
 
     fn refresh_overview(&mut self) {
+        self.reload_overview();
+        self.project_table.page = 0;
+        self.project_table.selected.clear();
+    }
+
+    fn reload_overview(&mut self) {
         self.dashboard = self.service.dashboard().ok();
         self.projects = self.service.list_projects().unwrap_or_default();
         self.wristbands = self.service.all_wristbands().unwrap_or_default();
+    }
+
+    fn toggle_archived_projects(&mut self, cx: &mut Context<Self>) {
+        self.show_archived_projects = !self.show_archived_projects;
         self.project_table.page = 0;
         self.project_table.selected.clear();
+        self.project_archive_error = None;
+        if !self.show_archived_projects && !self.projects.iter().any(|p| p.archived) {
+            self.focus_project_list(cx);
+        }
+        cx.notify();
+    }
+
+    fn set_project_archived(&mut self, id: &str, archived: bool, cx: &mut Context<Self>) {
+        self.project_archive_error = match self.service.set_project_archived(id, archived) {
+            Ok(()) => {
+                self.reload_overview();
+                self.project_table.selected.remove(id);
+                self.focus_project_list(cx);
+                None
+            }
+            Err(error) => Some(i18n::translate_error(&error, Lang::En)),
+        };
+        cx.notify();
+    }
+
+    fn focus_project_list(&mut self, cx: &App) {
+        let projects = listed_projects(&self.projects, self.show_archived_projects);
+        self.project_table.page = self
+            .project_table
+            .page
+            .min(TableState::last_page(projects.len()));
+        let target = self
+            .project_table
+            .visible_rows(&projects)
+            .first()
+            .map_or_else(
+                || {
+                    if self.show_archived_projects || self.projects.iter().any(|p| p.archived) {
+                        "projects-archive-view".to_owned()
+                    } else {
+                        "projects-add".to_owned()
+                    }
+                },
+                |p| p.id.clone(),
+            );
+        self.page_focus = Some(PageFocus::new(target, cx));
+    }
+
+    fn toggle_archived_wristbands(&mut self, cx: &mut Context<Self>) {
+        self.show_archived_wristbands = !self.show_archived_wristbands;
+        self.wristband_table.page = 0;
+        self.wristband_table.selected.clear();
+        self.wristband_archive_error = None;
+        if !self.show_archived_wristbands
+            && !self
+                .wristbands
+                .iter()
+                .any(|w| Some(&w.project_id) == self.open_project.as_ref() && w.archived)
+        {
+            self.focus_wristband_list(cx);
+        }
+        cx.notify();
+    }
+
+    fn set_wristband_archived(&mut self, id: &str, archived: bool, cx: &mut Context<Self>) {
+        self.wristband_archive_error = match self.service.set_wristband_archived(id, archived) {
+            Ok(()) => {
+                self.reload_overview();
+                self.wristband_table.selected.remove(id);
+                self.focus_wristband_list(cx);
+                None
+            }
+            Err(error) => Some(i18n::translate_error(&error, Lang::En)),
+        };
+        cx.notify();
+    }
+
+    fn focus_wristband_list(&mut self, cx: &App) {
+        let (page, first) = {
+            let items = self.detail_filtered();
+            let page = self
+                .wristband_table
+                .page
+                .min(TableState::last_page(items.len()));
+            let first = self
+                .wristband_table
+                .visible_rows(&items)
+                .first()
+                .map(|w| w.id.clone());
+            (page, first)
+        };
+        self.wristband_table.page = page;
+        let target = first.unwrap_or_else(|| {
+            if self.show_archived_wristbands
+                || self
+                    .wristbands
+                    .iter()
+                    .any(|w| Some(&w.project_id) == self.open_project.as_ref() && w.archived)
+            {
+                "detail-archive-view".to_owned()
+            } else {
+                "detail-add-wristband".to_owned()
+            }
+        });
+        self.page_focus = Some(PageFocus::new(target, cx));
+    }
+
+    fn reveal_project_row(&mut self, id: &str) -> bool {
+        let projects = listed_projects(&self.projects, self.show_archived_projects);
+        if let Some(index) = projects.iter().position(|project| project.id == id) {
+            self.project_table.page = TableState::last_page(index + 1);
+            true
+        } else {
+            false
+        }
     }
 
     fn set_dashboard_range(&mut self, range: ChartRange, cx: &mut Context<Self>) {
@@ -3910,34 +4582,66 @@ impl Shell {
         };
         self.wristbands
             .iter()
-            .filter(|item| item.project_id == project_id)
+            .filter(|item| {
+                item.project_id == project_id && item.archived == self.show_archived_wristbands
+            })
             .collect()
     }
 
     fn open_wristband_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_wristband_form_with(None, window, cx);
+    }
+
+    fn open_edit_wristband_form(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = self.wristbands.iter().find(|w| w.id == id).cloned() {
+            self.open_wristband_form_with(Some(item), window, cx);
+        }
+    }
+
+    fn open_wristband_form_with(
+        &mut self,
+        item: Option<WristbandDto>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.open_project.is_none() {
             return;
         }
-        self.show_new_project_form = false;
-        self.new_project_error = None;
-        if !self.panel_open {
-            self.panel_epoch = self.panel_epoch.wrapping_add(1);
-            self.panel_anim_from = 0.;
-        }
+        self.project_form = None;
+        self.project_form_error = None;
         self.panel_open = true;
-        self.show_wristband_form = true;
+        self.wristband_form = Some(match &item {
+            Some(item) => WristbandForm::Edit(item.id.clone()),
+            None => WristbandForm::New,
+        });
         self.wristband_error = None;
         self.material_open = false;
+        let (name, description, category, material, quantity) = match &item {
+            Some(item) => (
+                item.name.clone(),
+                item.description.clone(),
+                item.category.clone(),
+                item.material.clone(),
+                item.quantity.to_string(),
+            ),
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+        };
         self.wristband_name_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(name, window, cx));
         self.wristband_description_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(description, window, cx));
         self.wristband_category_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(category, window, cx));
         self.wristband_material_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(material, window, cx));
         self.wristband_quantity_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(quantity, window, cx));
         let handle = self.wristband_name_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
@@ -3945,15 +4649,22 @@ impl Shell {
     }
 
     fn cancel_wristband_form(&mut self, cx: &mut Context<Self>) {
-        self.page_focus = Some(PageFocus::new("detail-add-wristband", cx));
-        self.show_wristband_form = false;
+        let target = match self.wristband_form.take() {
+            Some(WristbandForm::Edit(id)) => wristband_menu_id(&id),
+            Some(WristbandForm::New) => "detail-add-wristband".to_owned(),
+            None => "detail-add-wristband".to_owned(),
+        };
+        self.page_focus = Some(PageFocus::new(target, cx));
         self.wristband_error = None;
         self.material_open = false;
         self.close_panel();
         cx.notify();
     }
 
-    fn create_wristband_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_wristband_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.wristband_form.clone() else {
+            return;
+        };
         let Some(project_id) = self.open_project.clone() else {
             return;
         };
@@ -4027,16 +4738,29 @@ impl Shell {
             // Position choice is not offered yet; default to Left.
             security_cut: SecurityCutDto::Left,
         };
-        match self.service.create_wristband(&project_id, input) {
-            Ok(_) => {
-                self.show_wristband_form = false;
-                self.wristband_error = None;
-                self.material_open = false;
-                self.close_panel();
-                self.refresh_overview();
-                let total = self.detail_filtered().len();
-                self.wristband_table.page =
-                    self.wristband_table.page.min(TableState::last_page(total));
+        let result = match &form {
+            WristbandForm::New => self
+                .service
+                .create_wristband(&project_id, input)
+                .map(|_| ()),
+            WristbandForm::Edit(id) => self.service.update_wristband(id, input).map(|_| ()),
+        };
+        match result {
+            Ok(()) => {
+                let editing = matches!(form, WristbandForm::Edit(_));
+                self.cancel_wristband_form(cx);
+                if editing {
+                    self.reload_overview();
+                    let total = self.detail_filtered().len();
+                    self.wristband_table.page =
+                        self.wristband_table.page.min(TableState::last_page(total));
+                } else {
+                    self.show_archived_wristbands = false;
+                    self.refresh_overview();
+                    let total = self.detail_filtered().len();
+                    self.wristband_table.page =
+                        self.wristband_table.page.min(TableState::last_page(total));
+                }
             }
             Err(error) => {
                 self.wristband_error = Some(i18n::translate_error(&error, Lang::En));
@@ -4084,13 +4808,15 @@ impl Shell {
     fn leave_wristband(&mut self) {
         if let Some(id) = self.open_wristband.take()
             && !self.canvas_locked()
-            && self.canvas_elements != self.canvas_saved
+            && self.canvas_dirty()
         {
             self.canvas_drafts.insert(
                 id,
                 CanvasDraft {
                     saved: std::mem::take(&mut self.canvas_saved),
                     elements: std::mem::take(&mut self.canvas_elements),
+                    saved_guides: std::mem::take(&mut self.canvas_saved_guides),
+                    guides: std::mem::take(&mut self.canvas_guides),
                 },
             );
         }
@@ -4101,19 +4827,40 @@ impl Shell {
         self.detail_artwork = None;
         self.detail_data = None;
         self.detail_rows.clear();
+        self.data_page = 0;
         self.pending_artwork = None;
         self.pending_data = None;
         self.artwork_error = None;
         self.data_error = None;
         self.data_create_open = false;
+        self.data_create_drafts.clear();
         self.canvas_elements.clear();
         self.canvas_saved.clear();
+        self.canvas_guides.clear();
+        self.canvas_saved_guides.clear();
+        self.canvas_undo.clear();
+        self.canvas_redo.clear();
+        self.canvas_clipboard = None;
+        self.canvas_paste_count = 0;
+        self.canvas_guide_drag = None;
+        self.canvas_guide_draft = None;
+        self.canvas_space_held = false;
+        self.canvas_eyedropper = false;
+        self.canvas_color_open = false;
+        self.canvas_rotation_mode = None;
+        self.canvas_extra_selection.clear();
         self.canvas_selected = None;
+        self.canvas_values.clear();
+        self.canvas_backdrop = None;
         self.canvas_preview = None;
         self.canvas_problems.clear();
         self.canvas_error = None;
-        self.canvas_add_open = false;
+        self.canvas_panel_width = PANEL_MIN_WIDTH;
+        self.canvas_panel_hidden = false;
         self.canvas_drag = None;
+        self.canvas_rotate = None;
+        self.canvas_snap_x = None;
+        self.canvas_snap_y = None;
         self.canvas_zoom = 1.0;
         self.canvas_pan_x = 0.0;
         self.canvas_pan_y = 0.0;
@@ -4122,6 +4869,7 @@ impl Shell {
         self.canvas_pan_drag = None;
         self.wizard_step = WizardStep::Artwork;
         self.merge_preview = None;
+        self.preview_sheet = 0;
         self.merge_problems.clear();
         self.merge_plan = None;
         self.merge_error = None;
@@ -4138,22 +4886,40 @@ impl Shell {
         self.artwork_error = None;
         self.data_error = None;
         self.data_create_open = false;
-        self.canvas_elements = self
-            .service
-            .canvas_layout(&id)
-            .map(|layout| layout.elements)
+        self.data_create_drafts.clear();
+        let layout = self.service.canvas_layout(&id).ok();
+        self.canvas_elements = layout
+            .as_ref()
+            .map(|layout| layout.elements.clone())
             .unwrap_or_default();
         self.canvas_saved = self.canvas_elements.clone();
+        self.canvas_guides = layout.map(|layout| layout.guides).unwrap_or_default();
+        self.canvas_saved_guides = self.canvas_guides.clone();
         if let Some(draft) = self.canvas_drafts.remove(&id)
             && !self.canvas_locked()
             && draft.saved == self.canvas_saved
+            && draft.saved_guides == self.canvas_saved_guides
         {
             self.canvas_elements = draft.elements;
+            self.canvas_guides = draft.guides;
         }
+        self.canvas_undo.clear();
+        self.canvas_redo.clear();
+        self.canvas_clipboard = None;
+        self.canvas_paste_count = 0;
+        self.canvas_guide_drag = None;
+        self.canvas_guide_draft = None;
+        self.canvas_space_held = false;
+        self.canvas_eyedropper = false;
+        self.canvas_color_open = false;
+        self.preview_sheet = 0;
+        self.canvas_rotation_mode = None;
+        self.canvas_extra_selection.clear();
         self.canvas_selected = None;
         self.canvas_problems.clear();
         self.canvas_error = None;
-        self.canvas_add_open = false;
+        self.canvas_panel_width = PANEL_MIN_WIDTH;
+        self.canvas_panel_hidden = false;
         self.canvas_drag = None;
         self.canvas_zoom = 1.0;
         self.canvas_pan_x = 0.0;
@@ -4237,6 +5003,10 @@ impl Shell {
             return;
         };
         let current = self.nav_location();
+        let restore_project = (location.section == SidebarSection::Projects
+            && location.project.is_none())
+        .then(|| current.project.clone())
+        .flatten();
         if location.section == SidebarSection::Projects && location.wristband.is_none() {
             let row = if location.project.is_none() {
                 current.project.as_ref()
@@ -4249,6 +5019,11 @@ impl Shell {
         }
         self.nav_forward.push(current);
         self.apply_nav_location(location, cx);
+        if let Some(id) = restore_project
+            && !self.reveal_project_row(&id)
+        {
+            self.focus_project_list(cx);
+        }
     }
 
     fn go_forward_nav(&mut self, cx: &mut Context<Self>) {
@@ -4294,6 +5069,7 @@ impl Shell {
     }
 
     fn apply_nav_location(&mut self, mut location: NavLocation, cx: &mut Context<Self>) {
+        let was_canvas = self.canvas_panel_content();
         // Drop stops whose project or wristband was deleted since
         // the stop was recorded.
         if let Some(project_id) = location.project.clone()
@@ -4329,7 +5105,7 @@ impl Shell {
             }
             self.wizard_step = location.wizard_step;
             if self.wizard_step == WizardStep::Preview {
-                if self.canvas_elements == self.canvas_saved {
+                if !self.canvas_dirty() {
                     self.refresh_merge_preview();
                 } else {
                     self.wizard_step = WizardStep::Canvas;
@@ -4341,6 +5117,8 @@ impl Shell {
 
         if project_changed || location.project.is_none() {
             self.clear_wristband_form();
+            self.show_archived_wristbands = false;
+            self.wristband_archive_error = None;
         }
 
         self.status_context = if let Some(item) = location
@@ -4362,31 +5140,38 @@ impl Shell {
         if location.project.is_none() && location.section == SidebarSection::Projects {
             self.refresh_overview();
         }
+        if was_canvas && !self.canvas_panel_content() {
+            self.leave_canvas();
+        }
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
         cx.notify();
     }
 
     fn set_wizard_step(&mut self, step: WizardStep, cx: &mut Context<Self>) {
+        if step != WizardStep::Artwork && self.pending_artwork.is_some() {
+            self.artwork_error
+                .get_or_insert_with(|| control_label("gpui.artwork.saveBeforeLeaving").to_string());
+            cx.notify();
+            return;
+        }
+        let leaving_canvas = self.wizard_step == WizardStep::Canvas && step != WizardStep::Canvas;
+        let leaving_preview =
+            self.wizard_step == WizardStep::Preview && step != WizardStep::Preview;
         if step == WizardStep::Preview {
-            if self.pending_artwork.is_some() {
-                self.confirm_import_artwork(cx);
-                if self.pending_artwork.is_some() {
-                    self.wizard_step = WizardStep::Artwork;
-                    cx.notify();
-                    return;
-                }
-            }
             if self.pending_data.is_some() {
                 self.confirm_import_data(cx);
                 if self.pending_data.is_some() {
                     self.wizard_step = WizardStep::Data;
+                    if leaving_canvas {
+                        self.leave_canvas();
+                    }
                     cx.notify();
                     return;
                 }
             }
-            if self.canvas_elements != self.canvas_saved {
+            if self.canvas_dirty() {
                 self.save_canvas_layout(cx);
-                if self.canvas_elements != self.canvas_saved {
+                if self.canvas_dirty() {
                     self.wizard_step = WizardStep::Canvas;
                     cx.notify();
                     return;
@@ -4395,38 +5180,16 @@ impl Shell {
             self.refresh_merge_preview();
         }
         self.wizard_step = step;
+        if leaving_canvas {
+            self.leave_canvas();
+        }
+        if step == WizardStep::Preview {
+            self.panel_open = true;
+        }
+        if leaving_preview && self.project_form.is_none() && self.wristband_form.is_none() {
+            self.close_panel();
+        }
         cx.notify();
-    }
-
-    fn back_wizard(&mut self, cx: &mut Context<Self>) {
-        if let Some(prev) = self.wizard_step.prev() {
-            self.set_wizard_step(prev, cx);
-        }
-    }
-
-    fn continue_wizard(&mut self, cx: &mut Context<Self>) {
-        match self.wizard_step {
-            WizardStep::Artwork => {
-                if self.pending_artwork.is_some() {
-                    self.confirm_import_artwork(cx);
-                    if self.pending_artwork.is_some() {
-                        return;
-                    }
-                }
-                self.set_wizard_step(WizardStep::Data, cx);
-            }
-            WizardStep::Data => {
-                if self.pending_data.is_some() {
-                    self.confirm_import_data(cx);
-                    if self.pending_data.is_some() {
-                        return;
-                    }
-                }
-                self.set_wizard_step(WizardStep::Canvas, cx);
-            }
-            WizardStep::Canvas => self.set_wizard_step(WizardStep::Preview, cx),
-            WizardStep::Preview => {}
-        }
     }
 
     fn choose_project_import(&mut self, cx: &mut Context<Self>) {
@@ -4578,6 +5341,8 @@ impl Shell {
         };
         self.page_focus = Some(PageFocus::new("project-export", cx));
         self.peek_sidebar = false;
+        self.show_archived_wristbands = false;
+        self.wristband_archive_error = None;
         self.open_project = Some(id);
         self.leave_wristband();
         self.section = SidebarSection::Projects;
@@ -4596,10 +5361,14 @@ impl Shell {
         self.clear_wristband_form();
         if section == SidebarSection::Projects {
             self.refresh_overview();
+            self.show_archived_projects = false;
+            self.project_archive_error = None;
+            self.show_archived_wristbands = false;
+            self.wristband_archive_error = None;
         }
         self.peek_sidebar = false;
         self.section = section;
-        self.show_new_project_form = false;
+        self.project_form = None;
         self.records.update(cx, |r, cx| r.open(section, cx));
         self.status_context = control_label(section.title_key());
         self.commit_nav_history(before);
@@ -4608,25 +5377,42 @@ impl Shell {
     }
 
     fn open_new_project_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_new_project_form && self.panel_open {
+        self.open_project_form(None, window, cx);
+    }
+
+    fn open_edit_project_form(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.projects.iter().find(|p| p.id == id).cloned() {
+            self.open_project_form(Some(project), window, cx);
+        }
+    }
+
+    fn open_project_form(
+        &mut self,
+        project: Option<ProjectDto>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = project.as_ref().map_or(ProjectForm::New, |project| {
+            ProjectForm::Edit(project.id.clone())
+        });
+        if self.project_form.as_ref() == Some(&form) && self.panel_open {
             window.focus(&self.project_name_input.focus_handle(cx), cx);
             return;
         }
-        if !self.panel_open {
-            self.panel_epoch = self.panel_epoch.wrapping_add(1);
-            self.panel_anim_from = 0.;
-        }
         self.panel_open = true;
-        self.show_new_project_form = true;
-        self.show_wristband_form = false;
+        self.project_form = Some(form);
+        self.wristband_form = None;
         self.wristband_error = None;
-        self.new_project_error = None;
+        self.project_form_error = None;
+        let (name, description, organizer) = project
+            .map(|p| (p.name, p.description, p.organizer))
+            .unwrap_or_default();
         self.project_name_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(name, window, cx));
         self.project_description_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(description, window, cx));
         self.project_organizer_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(organizer, window, cx));
         self.organizer_open = false;
         let handle = self.project_name_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
@@ -4634,16 +5420,17 @@ impl Shell {
         cx.notify();
     }
 
-    fn cancel_new_project(&mut self, cx: &mut Context<Self>) {
-        self.page_focus = Some(PageFocus::new("projects-add", cx));
-        self.show_new_project_form = false;
-        self.new_project_error = None;
-        self.organizer_open = false;
-        if self.panel_open {
-            self.panel_open = false;
-            self.panel_epoch = self.panel_epoch.wrapping_add(1);
-            self.panel_anim_from = self.panel_width;
+    fn cancel_project_form(&mut self, cx: &mut Context<Self>) {
+        match self.project_form.take() {
+            Some(ProjectForm::Edit(id)) if self.reveal_project_row(&id) => {
+                self.page_focus = Some(PageFocus::new(project_menu_id(&id), cx));
+            }
+            Some(ProjectForm::New) => self.page_focus = Some(PageFocus::new("projects-add", cx)),
+            _ => self.focus_project_list(cx),
         }
+        self.project_form_error = None;
+        self.organizer_open = false;
+        self.close_panel();
         cx.notify();
     }
 
@@ -4681,10 +5468,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn create_project_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_project_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.project_form else {
+            return;
+        };
         let name = self.project_name_input.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.new_project_error = Some(control_label("projects.panel.nameRequired").to_string());
+            self.project_form_error =
+                Some(control_label("projects.panel.nameRequired").to_string());
             let handle = self.project_name_input.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
             cx.notify();
@@ -4702,17 +5493,28 @@ impl Shell {
             .value()
             .trim()
             .to_string();
-        match self.service.create_project(name, description, organizer) {
+        let result = match form {
+            ProjectForm::New => self.service.create_project(name, description, organizer),
+            ProjectForm::Edit(id) => self.service.update_project(
+                id,
+                ProjectInput {
+                    name,
+                    description,
+                    organizer,
+                },
+            ),
+        };
+        match result {
             Ok(project) => {
-                self.show_new_project_form = false;
-                self.new_project_error = None;
-                self.organizer_open = false;
-                self.panel_open = false;
-                self.panel_epoch = self.panel_epoch.wrapping_add(1);
-                self.panel_anim_from = self.panel_width;
-                self.refresh_overview();
-                self.project_table.selected.insert(project.id.clone());
-                self.status_context = project.name.clone().into();
+                if matches!(form, ProjectForm::New) {
+                    self.show_archived_projects = false;
+                    self.refresh_overview();
+                    self.project_table.selected.insert(project.id);
+                } else {
+                    self.reload_overview();
+                }
+                self.cancel_project_form(cx);
+                self.status_context = project.name.into();
             }
             Err(error) => {
                 if let kemxtri_host::error::CommandError::Validation { field, .. } = &error {
@@ -4724,7 +5526,7 @@ impl Shell {
                     };
                     window.focus(&handle, cx);
                 }
-                self.new_project_error = Some(i18n::translate_error(&error, Lang::En));
+                self.project_form_error = Some(i18n::translate_error(&error, Lang::En));
             }
         }
         cx.notify();
@@ -4855,8 +5657,6 @@ impl Shell {
             return;
         }
         self.sidebar_open = !self.sidebar_open;
-        self.sidebar_epoch = self.sidebar_epoch.wrapping_add(1);
-        self.sidebar_anim_from = if self.sidebar_open { 0. } else { 256. };
         self.peek_sidebar = false;
         self.peek_since = None;
         self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
@@ -4866,7 +5666,15 @@ impl Shell {
     fn begin_panel_resize(&mut self, x: f32, _cx: &mut Context<Self>) {
         self.panel_resizing = true;
         self.panel_resize_start_x = x;
-        self.panel_resize_start_width = self.panel_width;
+        self.panel_resize_start_width = *self.active_panel_width();
+    }
+
+    fn active_panel_width(&mut self) -> &mut f32 {
+        if self.canvas_panel_content() {
+            &mut self.canvas_panel_width
+        } else {
+            &mut self.panel_width
+        }
     }
 
     fn resize_panel_to(&mut self, x: f32, cx: &mut Context<Self>) {
@@ -4875,9 +5683,9 @@ impl Shell {
         }
         let raw = self.panel_resize_start_width + (self.panel_resize_start_x - x);
         let clamped = raw.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH);
-        if clamped != self.panel_width {
-            self.panel_width = clamped;
-            self.panel_anim_from = clamped;
+        let width = self.active_panel_width();
+        if clamped != *width {
+            *width = clamped;
             cx.notify();
         }
     }
@@ -4885,33 +5693,48 @@ impl Shell {
     fn end_panel_resize(&mut self, cx: &mut Context<Self>) {
         if self.panel_resizing {
             self.panel_resizing = false;
-            let snapped = snap_panel_width(self.panel_width);
-            if snapped != self.panel_width {
-                self.panel_anim_from = self.panel_width;
-                self.panel_width = snapped;
-                self.panel_epoch = self.panel_epoch.wrapping_add(1);
-            }
+            let width = self.active_panel_width();
+            *width = snap_panel_width(*width);
             cx.notify();
         }
     }
 
-    /// The Panel only exists while it has something to show; today
-    /// that is the New Project or New Wristband form.
+    /// Content controlled by the title-bar toggle and edge peek.
     fn panel_has_content(&self) -> bool {
-        self.show_new_project_form || self.show_wristband_form
+        self.project_form.is_some() || self.wristband_form.is_some() || self.preview_panel_content()
+    }
+
+    fn preview_panel_content(&self) -> bool {
+        self.project_form.is_none()
+            && self.wristband_form.is_none()
+            && self.wizard_step == WizardStep::Preview
+            && self.open_wristband.is_some()
+    }
+
+    fn canvas_panel_content(&self) -> bool {
+        self.project_form.is_none()
+            && self.wristband_form.is_none()
+            && self.wizard_step == WizardStep::Canvas
+            && self.open_wristband.is_some()
+    }
+
+    fn leave_canvas(&mut self) {
+        self.canvas_panel_width = PANEL_MIN_WIDTH;
+        self.canvas_panel_hidden = false;
+        self.panel_resizing = false;
+        self.canvas_space_held = false;
+        self.canvas_pan_drag = None;
     }
 
     fn close_panel(&mut self) {
         if self.panel_open {
             self.panel_open = false;
-            self.panel_epoch = self.panel_epoch.wrapping_add(1);
-            self.panel_anim_from = self.panel_width;
         }
     }
 
     fn clear_wristband_form(&mut self) {
-        if self.show_wristband_form {
-            self.show_wristband_form = false;
+        if self.wristband_form.is_some() {
+            self.wristband_form = None;
             self.wristband_error = None;
             self.material_open = false;
             self.close_panel();
@@ -4919,22 +5742,23 @@ impl Shell {
     }
 
     fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        if !self.panel_open && !self.panel_has_content() {
+        if self.canvas_panel_content() {
+            self.canvas_panel_hidden = !self.canvas_panel_hidden;
+            self.panel_resizing = false;
+            self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
+            cx.notify();
+            return;
+        }
+        if !self.panel_has_content() {
             return;
         }
         self.panel_open = !self.panel_open;
-        self.panel_epoch = self.panel_epoch.wrapping_add(1);
-        self.panel_anim_from = if self.panel_open {
-            0.
-        } else {
-            self.panel_width
-        };
         self.peek_panel = false;
         self.peek_since = None;
         if !self.panel_open {
-            self.show_new_project_form = false;
-            self.new_project_error = None;
-            self.show_wristband_form = false;
+            self.project_form = None;
+            self.project_form_error = None;
+            self.wristband_form = None;
             self.wristband_error = None;
             self.material_open = false;
         }
@@ -4963,163 +5787,33 @@ impl Render for Shell {
         let radii = window_corner_radii(window, cx);
         let shell = cx.entity();
 
-        if self.show_splash {
-            // Simple startup: the wordmark on the app background with
-            // one soft diagonal shine band sweeping from the lower
-            // left to the upper right and back, fading in and out
-            // at the edges (sound plays from start_splash). The shine's
-            // bright and dark tones derive from the background
-            // color so they harmonize in either theme.
-            let t = (self.startup_started.elapsed().as_secs_f32() / SPLASH_DURATION.as_secs_f32())
-                .clamp(0., 1.);
-            let logo_h = 52f32;
-            let logo_w = logo_h * LOGO_ASPECT;
-            let sweep = ((t - 0.08) / 0.84).clamp(0., 1.);
-            let leg = if sweep < 0.5 {
-                sweep * 2.
-            } else {
-                2. - sweep * 2.
-            };
-            let eased = leg * leg * (3. - 2. * leg);
-            let edge = if t < 0.12 {
-                1. - t / 0.12
-            } else if t > 0.85 {
-                (t - 0.85) / 0.15
-            } else {
-                0.
-            };
-            let background = cx.theme().background;
-            let dark = cx.theme().mode == gpui_kit::component::theme::ThemeMode::Dark;
-            let fade = 1. - edge;
-            let base_l = if dark { 0.72 } else { 0.30 };
-            let bright_l = (background.l + 0.82).clamp(0.05, 0.97);
-            let shade_l = (background.l - 0.06).clamp(0.02, 0.97);
-            // Band center x at the bottom row; each higher row shifts
-            // it right, tilting the band toward the upper right.
-            let band_x = -120. + eased * (logo_w + 240.);
-            const ROWS: usize = 26;
-            let row_h = logo_h / ROWS as f32;
-            const BRIGHT: [(f32, f32); 9] = [
-                (-54., 0.05),
-                (-42., 0.12),
-                (-30., 0.22),
-                (-18., 0.32),
-                (-6., 0.38),
-                (6., 0.32),
-                (18., 0.22),
-                (30., 0.12),
-                (42., 0.05),
-            ];
-            const SHADE: [(f32, f32); 3] = [(54., 0.16), (66., 0.10), (78., 0.05)];
-            return div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .bg(background)
-                .child(
-                    div()
-                        .relative()
-                        .w(px(logo_w))
-                        .h(px(logo_h))
-                        .overflow_hidden()
-                        .child(
-                            div().absolute().top_0().left_0().child(
-                                svg()
-                                    .path("brand/logo.svg")
-                                    .w(px(logo_w))
-                                    .h(px(logo_h))
-                                    .text_color(Hsla {
-                                        h: background.h,
-                                        s: background.s,
-                                        l: base_l,
-                                        a: fade,
-                                    }),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .w(px(logo_w))
-                                .h(px(logo_h))
-                                .flex()
-                                .flex_col()
-                                .children((0..ROWS).map(|i| {
-                                    let y0 = i as f32 * row_h;
-                                    let xc = band_x + (logo_h - y0) * 0.8;
-                                    div()
-                                        .relative()
-                                        .w(px(logo_w))
-                                        .h(px(row_h))
-                                        .flex_shrink_0()
-                                        .children(
-                                            BRIGHT
-                                                .iter()
-                                                .copied()
-                                                .map(|(off, alpha)| {
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(xc + off))
-                                                        .w(px(12.))
-                                                        .h(px(row_h))
-                                                        .bg(Hsla {
-                                                            h: background.h,
-                                                            s: background.s,
-                                                            l: bright_l,
-                                                            a: alpha * fade,
-                                                        })
-                                                })
-                                                .chain(SHADE.iter().copied().map(
-                                                    |(off, alpha)| {
-                                                        div()
-                                                            .absolute()
-                                                            .left(px(xc + off))
-                                                            .w(px(12.))
-                                                            .h(px(row_h))
-                                                            .bg(Hsla {
-                                                                h: background.h,
-                                                                s: background.s,
-                                                                l: shade_l,
-                                                                a: alpha * fade,
-                                                            })
-                                                    },
-                                                )),
-                                        )
-                                })),
-                        ),
-                );
-        }
         let move_shell = shell.clone();
         let up_shell = shell.clone();
         let dismiss_shell = shell.clone();
         let viewport_width = f32::from(window.viewport_size().width);
         let form_open = self.panel_open && self.panel_has_content();
-        let compact_form = form_open && viewport_width < 1280.;
+        let canvas_inspector = self.canvas_panel_content();
+        // GPUI hides the cursor before dispatching each repeated Space key.
+        // Keep it visible throughout Canvas, then restore the app's policy.
+        if canvas_inspector && self.canvas_previous_cursor_mode.is_none() {
+            self.canvas_previous_cursor_mode = Some(cx.cursor_hide_mode());
+            cx.set_cursor_hide_mode(gpui_kit::CursorHideMode::Never);
+        } else if !canvas_inspector && let Some(mode) = self.canvas_previous_cursor_mode.take() {
+            cx.set_cursor_hide_mode(mode);
+        }
+        let compact_form = (form_open || canvas_inspector) && viewport_width < 1280.;
         self.compact_form = compact_form;
-        let panel_width = self
-            .panel_width
-            .min((viewport_width * 0.42).max(PANEL_MIN_WIDTH));
-        let sidebar_to = if self.sidebar_open && !compact_form {
-            256.
-        } else {
-            0.
-        };
-        let sidebar_from = if compact_form {
-            0.
-        } else {
-            self.sidebar_anim_from
-        };
+        let width_limit = (viewport_width * 0.42).max(PANEL_MIN_WIDTH);
+        let inspector_width = self.canvas_panel_width.min(width_limit);
+        let panel_width = self.panel_width.min(width_limit);
+        let sidebar_expanded = self.sidebar_open && !compact_form;
         let panel_to = if form_open { panel_width } else { 0. };
-        let panel_from = self.panel_anim_from.min(panel_width);
         let peek_panel_width = panel_width;
         // GPUI has no backdrop blur; a translucent veil over the page is the
         // supported stand-in while a peek pane floats above it.
-        let peek_active = (self.peek_sidebar && (!self.sidebar_open || compact_form))
-            || (self.peek_panel && !self.panel_open);
+        let panel_peeking = self.peek_panel && !self.panel_open && self.panel_has_content();
+        let peek_active =
+            (self.peek_sidebar && (!self.sidebar_open || compact_form)) || panel_peeking;
         let peek_scrim = cx.theme().background.opacity(0.62);
         if self.nav_search_pending_clear {
             self.nav_search_pending_clear = false;
@@ -5155,10 +5849,15 @@ impl Render for Shell {
                 .as_ref()
                 .filter(|f| f.project == self.open_project)
                 .map(|f| f.message.as_str()),
-            compact_projects: viewport_width - sidebar_to - panel_to < 740.,
+            compact_projects_chart: window.viewport_size().height < cx.theme().font_size * 48.,
             page_focus: self.page_focus.as_ref(),
             project_transfer: &self.project_transfer,
+            show_archived_projects: self.show_archived_projects,
+            project_archive_error: self.project_archive_error.as_deref(),
+            show_archived_wristbands: self.show_archived_wristbands,
+            wristband_archive_error: self.wristband_archive_error.as_deref(),
             section: self.section,
+            theme: self.theme,
             dashboard: self.dashboard.as_ref(),
             projects: &self.projects,
             range: self.chart_range,
@@ -5176,6 +5875,7 @@ impl Render for Shell {
             detail_artwork: self.detail_artwork.as_ref(),
             detail_data: self.detail_data.as_ref(),
             detail_rows: &self.detail_rows,
+            data_page: self.data_page,
             pending_artwork: self.pending_artwork.as_ref(),
             pending_fit: self.pending_fit,
             pending_data: self.pending_data.as_ref(),
@@ -5184,6 +5884,7 @@ impl Render for Shell {
             generator_error: self.generator_error,
             data_create_open: self.data_create_open,
             data_create_kind: self.data_create_kind,
+            data_create_drafts: &self.data_create_drafts,
             data_column_name_input: &self.data_column_name_input,
             data_prefix_input: &self.data_prefix_input,
             data_length_input: &self.data_length_input,
@@ -5191,47 +5892,58 @@ impl Render for Shell {
             data_start_input: &self.data_start_input,
             data_value_input: &self.data_value_input,
             canvas_elements: &self.canvas_elements,
+            canvas_values: &self.canvas_values,
             canvas_selected: self.canvas_selected,
+            canvas_selection: self.canvas_selection_indices(),
+            canvas_backdrop: self.canvas_backdrop.as_ref().map(|(_, image)| image),
             canvas_preview: self.canvas_preview.as_ref(),
-            canvas_problems: &self.canvas_problems,
             canvas_error: self.canvas_error.as_deref(),
             canvas_locked: self
                 .detail_data
                 .as_ref()
                 .map(|data| data.locked)
                 .unwrap_or(false),
-            canvas_dirty: self.canvas_elements != self.canvas_saved,
+            canvas_dirty: self.canvas_dirty(),
             has_saved_layout: !self.canvas_saved.is_empty(),
-            canvas_add_open: self.canvas_add_open,
             canvas_bounds: &self.canvas_bounds,
-            canvas_x_input: &self.canvas_x_input,
-            canvas_y_input: &self.canvas_y_input,
-            canvas_w_input: &self.canvas_w_input,
             canvas_zoom: self.canvas_zoom,
             canvas_pan: (self.canvas_pan_x, self.canvas_pan_y),
             canvas_tool: self.canvas_tool,
             canvas_context: self.canvas_context,
             canvas_panning: self.canvas_pan_drag.is_some(),
+            canvas_dragging: self.canvas_drag.is_some(),
             canvas_viewport_bounds: &self.canvas_viewport_bounds,
+            canvas_inspector_space: px(if canvas_inspector && self.canvas_panel_hidden {
+                inspector_width
+            } else {
+                0.
+            }),
             canvas_editor_bounds: &self.canvas_editor_bounds,
+            canvas_size_input: &self.canvas_size_input,
+            canvas_color_state: &self.canvas_color_state,
+            canvas_snap_object: self.canvas_snap_object,
+            canvas_snap_guide: self.canvas_snap_guide,
+            canvas_snap_page: self.canvas_snap_page,
+            canvas_grid_visible: self.canvas_grid_visible,
+            canvas_grid_spacing_mm: self.canvas_grid_spacing_mm,
+            canvas_snap_x: self.canvas_snap_x,
+            canvas_snap_y: self.canvas_snap_y,
+            canvas_rotating: self.canvas_rotation_mode,
+            canvas_guides: &self.canvas_guides,
+            canvas_guide_draft: self.canvas_guide_draft,
+            canvas_space_held: self.canvas_space_held,
+            canvas_eyedropper: self.canvas_eyedropper,
+            canvas_color_open: self.canvas_color_open,
+            canvas_color_bounds: &self.canvas_color_bounds,
+            canvas_focus: &self.canvas_focus,
+            canvas_clipboard_empty: self.canvas_clipboard.is_none(),
             wizard_step: self.wizard_step,
             merge_preview: self.merge_preview.as_ref(),
-            merge_problems: &self.merge_problems,
+            preview_sheet: self.preview_sheet,
             print_busy: self.printing.is_some(),
-            reprint_sheet_input: &self.reprint_sheet_input,
             merge_plan: self.merge_plan.as_ref(),
-            merge_error: self.merge_error.as_deref().or_else(|| {
-                self.open_wristband
-                    .as_ref()
-                    .and_then(|id| self.print_outcomes.get(id)?.as_ref().err())
-                    .map(String::as_str)
-            }),
-            merge_result: self
-                .open_wristband
-                .as_ref()
-                .and_then(|id| self.print_outcomes.get(id)?.as_ref().ok())
-                .map(String::as_str),
         };
+        let wordmark_height = TITLE_BAR_H - TITLE_BAR_BORDER_H - TITLE_BAR_BRAND_INSET * 2.;
 
         div()
             .relative()
@@ -5248,59 +5960,64 @@ impl Render for Shell {
                 let height = f32::from(viewport.height);
                 move_shell.update(cx, |this, cx| {
                     this.resize_panel_to(x, cx);
-                    this.drag_canvas_to(position, cx);
+                    this.drag_canvas_to(position, event.modifiers.shift, cx);
+                    this.rotate_canvas_to(position, cx);
                     this.pan_canvas_to(position, cx);
+                    this.drag_canvas_guide_to(position, cx);
                     this.track_edge_hover(x, y, width, height, cx);
                 });
             })
-            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+            .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                let position = event.position;
                 up_shell.update(cx, |this, cx| {
                     this.end_panel_resize(cx);
                     this.end_canvas_drag(window, cx);
-                    this.end_canvas_pan();
+                    this.end_canvas_rotate(window, cx);
+                    this.end_canvas_pan(MouseButton::Left, cx);
+                    this.end_canvas_guide_drag(position, cx);
                 });
             })
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.end_canvas_pan(MouseButton::Middle, cx);
+                }),
+            )
             .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
                 dismiss_shell.update(cx, |this, cx| this.dismiss_menus(cx));
             })
             .child(
                 div()
+                    .id("title-bar")
+                    .test_support()
                     .flex()
                     .items_center()
                     .h(TITLE_BAR_H)
                     .flex_shrink_0()
                     .bg(cx.theme().background)
-                    .border_b_1()
+                    .border_b(TITLE_BAR_BORDER_H)
                     .border_color(cx.theme().title_bar_border)
                     .rounded_tl(radii.top_left)
                     .rounded_tr(radii.top_right)
                     .child(
                         div()
                             .id("title-bar-brand")
+                            .test_support()
                             .flex()
                             .items_center()
                             .flex_shrink_0()
                             .h_full()
-                            .pl(px(8.))
+                            .p(TITLE_BAR_BRAND_INSET)
                             .window_control_area(WindowControlArea::Drag)
                             .child(
                                 svg()
                                     .path("brand/logo.svg")
-                                    .w(BRAND_SIZE.0)
-                                    .h(BRAND_SIZE.1)
+                                    .id("title-bar-wordmark")
+                                    .test_support()
+                                    .w(wordmark_height * LOGO_ASPECT)
+                                    .h(wordmark_height)
                                     .text_color(cx.theme().foreground),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_shrink_0()
-                            .h_full()
-                            .pl(px(8.))
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(control_label("mode.studio")),
                     )
                     .child(
                         div()
@@ -5318,9 +6035,9 @@ impl Render for Shell {
                         &self.tooltip,
                         self.theme,
                         &shell,
-                        sidebar_to > 0. || self.peek_sidebar,
-                        self.panel_open,
-                        self.show_new_project_form || self.show_wristband_form,
+                        sidebar_expanded || self.peek_sidebar,
+                        form_open || (canvas_inspector && !self.canvas_panel_hidden),
+                        self.panel_has_content() || canvas_inspector,
                     )),
             )
             .child(nav_bar(nav_bar_data, cx, &shell))
@@ -5337,24 +6054,24 @@ impl Render for Shell {
                             .h_full()
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .when(sidebar_to > 0., |this| {
-                                this.child(workspace_sidebar(
-                                    self.section,
-                                    &self.projects,
-                                    cx,
-                                    &shell,
-                                ))
-                            })
-                            .with_animation(
-                                format!("sidebar-pane-width-{}", self.sidebar_epoch),
-                                Animation::new(Duration::from_millis(220))
-                                    .with_easing(ease_out_quint()),
-                                move |this, delta| {
-                                    this.w(px(sidebar_from + (sidebar_to - sidebar_from) * delta))
-                                },
-                            ),
+                            .child(workspace_sidebar(
+                                self.section,
+                                cx,
+                                &shell,
+                                "app-sidebar",
+                                !sidebar_expanded,
+                            )),
                     )
                     .child(workspace_page(&page, cx, &shell))
+                    .when(canvas_inspector && !self.canvas_panel_hidden, |workspace| {
+                        workspace.child(self.panel_frame(
+                            "canvas-inspector",
+                            inspector_width,
+                            cx,
+                            &shell,
+                            self.render_canvas_panel(cx, &shell),
+                        ))
+                    })
                     .child(
                         div()
                             .id("panel-pane")
@@ -5362,19 +6079,10 @@ impl Render for Shell {
                             .h_full()
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .child(self.render_panel(panel_width, cx, &shell))
-                            .with_animation(
-                                format!(
-                                    "panel-pane-width-{}-{}",
-                                    self.panel_epoch,
-                                    self.panel_width.to_bits()
-                                ),
-                                Animation::new(Duration::from_millis(220))
-                                    .with_easing(ease_out_quint()),
-                                move |this, delta| {
-                                    this.w(px(panel_from + (panel_to - panel_from) * delta))
-                                },
-                            ),
+                            .w(px(panel_to))
+                            .when(form_open, |pane| {
+                                pane.child(self.render_panel(panel_width, cx, &shell))
+                            }),
                     ),
             )
             .child(
@@ -5394,7 +6102,7 @@ impl Render for Shell {
             )
             .when(peek_active, |this| {
                 this.child(
-                    deferred(fade_in(
+                    deferred(
                         div()
                             .id("peek-scrim")
                             .absolute()
@@ -5403,8 +6111,7 @@ impl Render for Shell {
                             .top(TITLE_BAR_H + NAV_BAR_H)
                             .bottom(px(28.))
                             .bg(peek_scrim),
-                        "peek-scrim-fade",
-                    ))
+                    )
                     .with_priority(2),
                 )
             })
@@ -5414,24 +6121,27 @@ impl Render for Shell {
                     this.child(
                         deferred(
                             div()
+                                .id("peek-sidebar-pane")
+                                .test_support()
                                 .absolute()
                                 .left_0()
                                 .top(TITLE_BAR_H + NAV_BAR_H)
                                 .bottom(px(28.))
+                                .w(SIDE_PANE_WIDTH)
                                 .overflow_hidden()
-                                .child(workspace_sidebar(self.section, &self.projects, cx, &shell))
-                                .with_animation(
-                                    "peek-sidebar-slide",
-                                    Animation::new(Duration::from_millis(180))
-                                        .with_easing(ease_out_quint()),
-                                    |this, delta| this.w(px(256. * delta)),
-                                ),
+                                .child(workspace_sidebar(
+                                    self.section,
+                                    cx,
+                                    &shell,
+                                    "app-sidebar-peek",
+                                    false,
+                                )),
                         )
                         .with_priority(3),
                     )
                 },
             )
-            .when(self.peek_panel && !self.panel_open, |this| {
+            .when(panel_peeking, |this| {
                 this.child(
                     deferred(
                         div()
@@ -5439,14 +6149,9 @@ impl Render for Shell {
                             .right_0()
                             .top(TITLE_BAR_H + NAV_BAR_H)
                             .bottom(px(28.))
+                            .w(px(peek_panel_width))
                             .overflow_hidden()
-                            .child(self.render_panel(panel_width, cx, &shell))
-                            .with_animation(
-                                "peek-panel-slide",
-                                Animation::new(Duration::from_millis(180))
-                                    .with_easing(ease_out_quint()),
-                                move |this, delta| this.w(px(peek_panel_width * delta)),
-                            ),
+                            .child(self.render_panel(panel_width, cx, &shell)),
                     )
                     .with_priority(3),
                 )

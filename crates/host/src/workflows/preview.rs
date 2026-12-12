@@ -43,6 +43,13 @@ pub fn wristband_preview(
         Projects::new(&conn, &SystemClock).get_wristband(wristband_id)?;
         Artworks::new(&conn, &SystemClock, &state.assets_dir).bytes(wristband_id)?
     };
+    render_artwork(artwork, width_px)
+}
+
+pub(crate) fn render_artwork(
+    artwork: Option<ArtworkFile>,
+    width_px: u32,
+) -> Result<PreviewImage, CommandError> {
     let width = clamp_width(width_px);
     let artwork = load_artwork(artwork)?;
     let scene = WristbandScene {

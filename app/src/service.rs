@@ -26,7 +26,7 @@ use kemxtri_host::workflows::{
     artwork, backup, canvas, cascade, dataset, generate, preview, project_file, wristband,
 };
 use kemxtri_kernel::clock::SystemClock;
-use kemxtri_merge::{ElementDto, LayoutDto};
+use kemxtri_merge::{ElementDto, GuideDto, LayoutDto};
 use kemxtri_projects::{ProjectDto, ProjectInput, Projects, WristbandDto, WristbandInput};
 
 /// What the app reports about itself (Settings → About).
@@ -69,6 +69,20 @@ impl Service {
         })?;
         tx.commit()?;
         Ok(project)
+    }
+
+    pub fn update_project(
+        &self,
+        id: &str,
+        input: ProjectInput,
+    ) -> Result<ProjectDto, CommandError> {
+        let conn = self.state.lock_db()?;
+        Ok(Projects::new(&conn, &SystemClock).update_project(id, input)?)
+    }
+
+    pub fn set_project_archived(&self, id: &str, archived: bool) -> Result<(), CommandError> {
+        let conn = self.state.lock_db()?;
+        Ok(Projects::new(&conn, &SystemClock).set_project_archived(id, archived)?)
     }
 
     pub fn create_wristband(
@@ -130,6 +144,11 @@ impl Service {
         wristband::update(&self.state, id, input)
     }
 
+    pub fn set_wristband_archived(&self, id: &str, archived: bool) -> Result<(), CommandError> {
+        let conn = self.state.lock_db()?;
+        Ok(Projects::new(&conn, &SystemClock).set_wristband_archived(id, archived)?)
+    }
+
     pub fn delete_wristband(&self, id: &str) -> Result<(), CommandError> {
         cascade::delete_wristband(&self.state, id)
     }
@@ -166,6 +185,26 @@ impl Service {
     /// The wristband preview as PNG bytes.
     pub fn preview_png(&self, id: &str, width_px: u32) -> Result<Vec<u8>, CommandError> {
         let image = preview::wristband_preview(&self.state, id, width_px)?;
+        Self::decode_preview(image)
+    }
+
+    pub fn artwork_draft_png(
+        &self,
+        path: &str,
+        kind: kemxtri_artwork::ArtworkKindDto,
+        fit: ArtworkFitDto,
+        width_px: u32,
+    ) -> Result<Vec<u8>, CommandError> {
+        Self::decode_preview(artwork::preview_file(
+            &self.state,
+            path,
+            kind,
+            fit,
+            width_px,
+        )?)
+    }
+
+    fn decode_preview(image: preview::PreviewImage) -> Result<Vec<u8>, CommandError> {
         STANDARD
             .decode(&image.png_base64)
             .map_err(|e| CommandError::failed("error.canvas.previewFailed", e))
@@ -182,6 +221,17 @@ impl Service {
         limit: u32,
     ) -> Result<RowsPageDto, CommandError> {
         dataset::rows(&self.state, id, offset, limit)
+    }
+
+    pub fn update_data_cell(
+        &self,
+        id: &str,
+        row: u32,
+        column: &str,
+        previous: &str,
+        value: &str,
+    ) -> Result<(), CommandError> {
+        dataset::update_cell(&self.state, id, row, column, previous, value)
     }
 
     pub fn preview_data_file(&self, path: &str) -> Result<TablePreviewDto, CommandError> {
@@ -226,6 +276,31 @@ impl Service {
         elements: Vec<ElementDto>,
     ) -> Result<LayoutDto, CommandError> {
         canvas::save(&self.state, id, elements)
+    }
+
+    pub fn save_layout_with_guides(
+        &self,
+        id: &str,
+        elements: Vec<ElementDto>,
+        guides: Vec<GuideDto>,
+    ) -> Result<LayoutDto, CommandError> {
+        canvas::save_with_guides(&self.state, id, elements, guides)
+    }
+
+    /// One imposed sheet rendered as PNG bytes, as it prints.
+    pub fn sheet_preview(
+        &self,
+        id: &str,
+        sheet_no: u32,
+        width_px: u32,
+        elements: Vec<ElementDto>,
+    ) -> Result<(Vec<u8>, Vec<MessageDto>), CommandError> {
+        let dto: RecordPreviewDto =
+            generate::sheet_preview(&self.state, id, sheet_no, width_px, elements)?;
+        let png = STANDARD
+            .decode(&dto.image.png_base64)
+            .map_err(|e| CommandError::failed("error.canvas.previewFailed", e))?;
+        Ok((png, dto.problems))
     }
 
     pub fn presets(

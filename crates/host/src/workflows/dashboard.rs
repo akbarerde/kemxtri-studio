@@ -15,9 +15,9 @@ use crate::state::AppState;
 pub struct DashboardOverview {
     /// Every project on this PC.
     pub total_projects: u32,
-    /// Projects with no wristbands, or with at least one not yet exported.
+    /// Unarchived projects with at least one wristband not yet exported.
     pub active_projects: u32,
-    /// Wristbands whose status is `in_progress`.
+    /// Wristbands in progress in unarchived projects.
     pub wristbands_in_progress: u32,
     /// UIDs in use across all projects.
     pub codes_issued: u32,
@@ -74,7 +74,7 @@ pub fn overview(
         let mut stmt = conn.prepare(
             "SELECT material, quantity, created_at_ms
              FROM projects_wristbands
-             WHERE created_at_ms >= ?1 AND TRIM(material) <> ''
+             WHERE created_at_ms >= ?1 AND archived = 0 AND TRIM(material) <> ''
              ORDER BY created_at_ms",
         )?;
         let rows = stmt.query_map([now - 90 * DAY_MS], |row| {

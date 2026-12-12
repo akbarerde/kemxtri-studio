@@ -15,10 +15,10 @@ use super::error::{DatasetsError, Locked};
 use super::files;
 use super::ports::{DatasetRepository, Source, SourceRow};
 use super::registry::{CodeRegistry, LocalOnly, RegistryError};
-use crate::domain::column::{column_name, imported_names};
+use crate::domain::column::{HEX, column_name, imported_names, lead};
 use crate::domain::{Column, ColumnKind, DomainError, generate};
 use crate::infrastructure::random::OsRandom;
-use crate::infrastructure::sqlite::SqliteDatasetRepository;
+use crate::infrastructure::sqlite::{MAX_STORED_CELL_CHARS, SqliteDatasetRepository};
 
 type Result<T> = std::result::Result<T, DatasetsError>;
 
@@ -491,6 +491,104 @@ impl<'a> Datasets<'a> {
             first = last + 1;
         }
         Ok(out)
+    }
+
+    /// Change one stored value without regenerating adjacent rows or changing
+    /// the template used when the operator increases the quantity.
+    pub fn update_cell(
+        &self,
+        wristband_id: &str,
+        no: u32,
+        column: &str,
+        previous: &str,
+        value: &str,
+    ) -> Result<()> {
+        let invalid = |key| DatasetsError::invalid("cell", Message::new(key));
+        let stale = || invalid("error.data.changed");
+        self.repo.atomically(|| {
+            self.ensure_unlocked(wristband_id, Locked::Data)?;
+            let source = self.repo.source(wristband_id)?.ok_or_else(stale)?;
+            if no == 0 || no > source.row_count {
+                return Err(stale());
+            }
+            let columns = self.repo.columns(wristband_id)?;
+            let index = columns
+                .iter()
+                .position(|c| c.name == column)
+                .ok_or_else(stale)?;
+            let (_, mut cells) = self
+                .repo
+                .rows(wristband_id, no, no)?
+                .pop()
+                .ok_or_else(stale)?;
+            cells.resize(columns.len(), String::new());
+            if cells[index] != previous {
+                return Err(stale());
+            }
+            if value == previous {
+                return Ok(());
+            }
+            let now = self.clock.now_unix_ms();
+            match &columns[index].kind {
+                ColumnKind::Uid { prefix, length } => {
+                    let lead = lead(prefix);
+                    if !value.strip_prefix(&lead).is_some_and(|hex| {
+                        hex.len() == *length as usize && hex.chars().all(|c| HEX.contains(c))
+                    }) {
+                        return Err(DatasetsError::invalid(
+                            "cell",
+                            Message::new("error.data.uidCell")
+                                .with("prefix", lead)
+                                .with("length", *length)
+                                .with("example", "A".repeat(*length as usize)),
+                        ));
+                    }
+                    let replacement = [value.to_owned()];
+                    if self.repo.ever_issued(value)?
+                        || !self
+                            .registry
+                            .register(wristband_id, &source.project_id, "generated", &replacement)
+                            .map_err(registry_error)?
+                            .is_empty()
+                    {
+                        return Err(invalid("error.data.uidTaken"));
+                    }
+                    self.repo
+                        .issue(&replacement, wristband_id, &source.project_id, now)?;
+                    self.retire_codes(wristband_id, std::slice::from_ref(&cells[index]), now)?;
+                }
+                ColumnKind::Sequential { prefix, digits, .. } => {
+                    let lead = lead(prefix);
+                    if !value.strip_prefix(&lead).is_some_and(|number| {
+                        number.len() == *digits as usize
+                            && number.bytes().all(|c| c.is_ascii_digit())
+                    }) {
+                        return Err(DatasetsError::invalid(
+                            "cell",
+                            Message::new("error.data.sequenceCell")
+                                .with("prefix", lead)
+                                .with("example", "0".repeat(*digits as usize)),
+                        ));
+                    }
+                    self.registry
+                        .reserve_range(wristband_id, &source.project_id, &[value.to_owned()])
+                        .map_err(registry_error)?;
+                }
+                ColumnKind::Static { .. } => {
+                    ColumnKind::static_text(value).map_err(DatasetsError::domain("cell"))?;
+                }
+                ColumnKind::Imported => {
+                    if value.chars().count() > MAX_STORED_CELL_CHARS {
+                        return Err(invalid("error.data.cellTooLong"));
+                    }
+                }
+            }
+            cells[index] = value.to_owned();
+            self.repo.update_row(wristband_id, no, &cells)?;
+            self.repo
+                .set_row_count(wristband_id, source.row_count, now)?;
+            Ok(())
+        })
     }
 
     /// Rows `offset + 1 ..= offset + limit` (`limit` at most 1,000).

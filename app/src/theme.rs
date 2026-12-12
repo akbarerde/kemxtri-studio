@@ -1,4 +1,4 @@
-use gpui_kit::component::theme::{Theme, ThemeMode, oklch};
+use gpui_kit::component::theme::{Theme, ThemeMode, ThemeToken, oklch};
 use gpui_kit::{App, SharedString, px};
 
 /// Font families for the desktop shell and fixed-width production data.
@@ -82,7 +82,7 @@ pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
         t.border = if dark { white.opacity(0.10) } else { z200 };
         t.input = if dark { white.opacity(0.15) } else { z200 };
         t.ring = if dark { z500 } else { z400 };
-        t.sidebar = if dark { z900 } else { z50 };
+        t.sidebar = t.background;
         t.sidebar_foreground = t.foreground;
         t.sidebar_primary = if dark {
             oklch(0.488, 0.243, 264.376)
@@ -91,6 +91,9 @@ pub fn apply(cx: &mut App, fonts: &Fonts, dark: bool) {
         };
         t.sidebar_primary_foreground = z50;
         t.sidebar_accent = t.accent;
+        // Kit uses the solid color for sidebar row hover and the background for selection.
+        t.tokens.sidebar_accent =
+            ThemeToken::new(t.sidebar_accent, gpui_kit::transparent_black().into());
         t.sidebar_accent_foreground = t.accent_foreground;
         t.sidebar_border = t.border;
         [t.chart_1, t.chart_2, t.chart_3, t.chart_4, t.chart_5] = [z300, z500, z600, z700, z800];

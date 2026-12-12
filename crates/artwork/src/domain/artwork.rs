@@ -39,7 +39,7 @@ impl ArtworkKind {
 /// How the artwork goes on the 225 × 20 mm wristband.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
-    /// The artwork is that size (or, for an image, those proportions).
+    /// Map both axes to the wristband dimensions.
     Exact,
     /// Scaled to cover the wristband, centred, the overflow cut.
     Fill,
@@ -153,8 +153,7 @@ impl ArtworkRules {
         }
     }
 
-    /// The fit to store: `Exact` for exact artwork; otherwise the chosen
-    /// Fill or Fit, which is then required.
+    /// Resolve legacy proof placement, or the default for an import with no choice.
     pub(crate) fn fit(exact: bool, chosen: Option<Placement>) -> Result<Placement, DomainError> {
         if exact {
             return Ok(Placement::Exact);

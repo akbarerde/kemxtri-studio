@@ -61,9 +61,17 @@ impl<'a> Projects<'a> {
                 .ok_or_else(|| missing_project(id))?;
             project.edit(name, description, organizer, self.clock.now_unix_ms());
             self.repo.update_project(&project)?;
-            Ok::<_, ProjectsError>(())
-        })?;
-        self.project_dto(id)
+            self.project_dto(id)
+        })
+    }
+
+    pub fn set_project_archived(&self, id: &str, archived: bool) -> Result<(), ProjectsError> {
+        let id = project_id(id)?;
+        if self.repo.set_project_archived(id, archived)? {
+            Ok(())
+        } else {
+            Err(missing_project(id))
+        }
     }
 
     /// Deletes the project together with its wristbands.
@@ -80,7 +88,7 @@ impl<'a> Projects<'a> {
         self.project_dto(project_id(id)?)
     }
 
-    /// Every project, most recently updated first (ties by name).
+    /// Every project, including archived projects, most recently updated first (ties by name).
     pub fn list_projects(&self) -> Result<Vec<ProjectDto>, ProjectsError> {
         Ok(self
             .repo
@@ -135,6 +143,15 @@ impl<'a> Projects<'a> {
             Ok::<_, ProjectsError>(())
         })?;
         self.wristband_dto(id)
+    }
+
+    pub fn set_wristband_archived(&self, id: &str, archived: bool) -> Result<(), ProjectsError> {
+        let id = wristband_id(id)?;
+        if self.repo.set_wristband_archived(id, archived)? {
+            Ok(())
+        } else {
+            Err(missing_wristband(id))
+        }
     }
 
     pub fn delete_wristband(&self, id: &str) -> Result<(), ProjectsError> {
@@ -320,6 +337,7 @@ fn missing_wristband(id: WristbandId) -> ProjectsError {
 fn to_project_dto(row: ProjectRow) -> ProjectDto {
     let ProjectRow {
         project,
+        archived,
         wristband_count,
     } = row;
     ProjectDto {
@@ -327,6 +345,7 @@ fn to_project_dto(row: ProjectRow) -> ProjectDto {
         name: project.name.as_str().to_owned(),
         description: project.description.as_str().to_owned(),
         organizer: project.organizer.as_str().to_owned(),
+        archived,
         wristband_count,
         created_at_ms: js_timestamp_ms(project.created_at_ms),
         updated_at_ms: js_timestamp_ms(project.updated_at_ms),
@@ -336,6 +355,7 @@ fn to_project_dto(row: ProjectRow) -> ProjectDto {
 fn to_wristband_dto(row: WristbandRow) -> WristbandDto {
     let WristbandRow {
         wristband: w,
+        archived,
         project_name,
     } = row;
     WristbandDto {
@@ -351,6 +371,7 @@ fn to_wristband_dto(row: WristbandRow) -> WristbandDto {
             SecurityCut::Left => SecurityCutDto::Left,
             SecurityCut::Right => SecurityCutDto::Right,
         },
+        archived,
         status: match w.status {
             WristbandStatus::InProgress => WristbandStatusDto::InProgress,
             WristbandStatus::ReadyToExport => WristbandStatusDto::ReadyToExport,

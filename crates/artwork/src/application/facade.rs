@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use kemxtri_kernel::clock::{Clock, js_timestamp_ms};
-use kemxtri_kernel::message::Message;
 use rusqlite::Connection;
 
 use super::dto::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, ArtworkKindDto};
@@ -58,7 +57,7 @@ impl<'a> Artworks<'a> {
 
     /// Validates `bytes` as artwork for `wristband_id`, stores the file and
     /// records it, replacing any earlier artwork of that wristband. Artwork
-    /// that is not 225 × 20 mm needs `fit` (Fill or Fit). Nothing is stored
+    /// that is not 225 × 20 mm needs an explicit placement. Nothing is stored
     /// when validation fails.
     pub fn import(
         &self,
@@ -69,7 +68,10 @@ impl<'a> Artworks<'a> {
     ) -> Result<ArtworkDto, ArtworksError> {
         let file_name = FileName::parse(file_name)?;
         let (facts, exact) = Self::facts(bytes)?;
-        let fit = ArtworkRules::fit(exact, fit.map(fit_domain))?;
+        let fit = match fit {
+            Some(chosen) => fit_domain(chosen),
+            None => ArtworkRules::fit(exact, None)?,
+        };
         let kind = facts.kind();
         let sha256 = self
             .store
@@ -94,7 +96,7 @@ impl<'a> Artworks<'a> {
         Ok(to_dto(record))
     }
 
-    /// Changes how a non-exact artwork is placed (Fill or Fit).
+    /// Changes the placement without replacing the file.
     pub fn set_fit(
         &self,
         wristband_id: &str,
@@ -105,13 +107,7 @@ impl<'a> Artworks<'a> {
             .get(wristband_id)
             .map_err(ArtworksError::Storage)?
             .ok_or_else(|| ArtworksError::invalid("error.artwork.missing"))?;
-        if record.fit == Placement::Exact {
-            return Err(ArtworksError::Invalid {
-                field: "fit",
-                message: Message::new("error.artwork.exact"),
-            });
-        }
-        record.fit = ArtworkRules::fit(false, Some(fit_domain(fit)))?;
+        record.fit = fit_domain(fit);
         self.repo.upsert(&record).map_err(ArtworksError::Storage)?;
         Ok(to_dto(record))
     }
@@ -170,8 +166,8 @@ impl<'a> Artworks<'a> {
             .map_err(ArtworksError::Storage)
     }
 
-    /// Inspects and checks `bytes`: the facts and whether they are exact.
-    /// Validates artwork bytes and resolves the placement used by Studio.
+    /// Resolves placement for existing design-proof bindings, which canonicalize
+    /// near-exact files to Exact regardless of the requested placement.
     pub fn resolve_fit(
         bytes: &[u8],
         chosen: Option<ArtworkFitDto>,

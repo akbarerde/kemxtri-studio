@@ -70,6 +70,7 @@ pub(crate) fn qr_panel(cut: SecurityCut, column: &str, cap5_mm: f64, id: String)
                 size_pt: QR_TEXT_SIZE_PT / QR_SYMBOL_SIZE,
                 font: Font::GeistMonoBold,
                 align: Align::Center,
+                underline: false,
             }),
         },
         group: None,
@@ -112,6 +113,7 @@ fn legacy_caption(qr: &Element, text: &Element) -> Option<QrCaption> {
         size_pt,
         align,
         fit: None,
+        underline,
     } = text.kind
     else {
         return None;
@@ -145,6 +147,7 @@ fn legacy_caption(qr: &Element, text: &Element) -> Option<QrCaption> {
         size_pt: size_pt / qr.width,
         font,
         align,
+        underline,
     })
 }
 
@@ -180,6 +183,7 @@ pub(crate) fn text_panel(
             size_pt: TEXT_SIZE_PT,
             align: Align::Center,
             fit: Some(TextFit::Content),
+            underline: false,
         },
         group: None,
     }

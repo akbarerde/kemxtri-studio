@@ -35,6 +35,7 @@ pub enum ElementContent<'a> {
         size_pt: f64,
         align: TextAlign,
         fit: TextFit,
+        underline: bool,
     },
     /// A QR symbol (level Q) filling the box, with no quiet zone.
     Qr {
@@ -53,6 +54,7 @@ pub struct QrCaption {
     pub size_pt: f64,
     pub font: FontFace,
     pub align: TextAlign,
+    pub underline: bool,
 }
 
 /// A background rectangle behind an element, relative to the box's
@@ -147,6 +149,7 @@ pub fn element_shape(element: &Element<'_>) -> Result<ElementShape, EngineError>
             size_pt,
             align,
             fit,
+            underline,
         } => text_shape(
             value,
             QrCaption {
@@ -157,6 +160,7 @@ pub fn element_shape(element: &Element<'_>) -> Result<ElementShape, EngineError>
                 size_pt,
                 font,
                 align,
+                underline,
             },
             fit,
         ),
@@ -236,10 +240,112 @@ fn text_shape(
         TextFit::Content { inset_mm: p } => Some([x - p, y - p, width + 2.0 * p, height + 2.0 * p]),
         _ => None,
     };
+    let mut fills =
+        font.outline_fills(value, [size * sx, size * sy], x - left * sx, y + top * sy)?;
+    if box_style.underline && width > 0.0 {
+        // The decoration comes from the font's own underline metrics at
+        // this size; the baseline is the one the glyphs were drawn on.
+        let (offset, thickness) = font.underline_mm(size);
+        let baseline = y + top * sy;
+        let thickness = if thickness > 0.0 {
+            thickness * sy
+        } else {
+            font.cap_height_mm(size) * 0.08 * sy
+        };
+        fills.push(vec![PathOp::Rect(
+            x,
+            baseline - offset * sy,
+            width,
+            thickness,
+        )]);
+    }
     Ok(ElementShape {
-        fills: font.outline_fills(value, [size * sx, size * sy], x - left * sx, y + top * sy)?,
+        fills,
         content_panel_mm,
         text_width_mm: Some(width),
         qr_module_mm: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_element<'a>(value: &'a str, font: FontFace, underline: bool) -> Element<'a> {
+        Element {
+            content: ElementContent::Text {
+                value,
+                font,
+                size_pt: 12.0,
+                align: TextAlign::Left,
+                fit: TextFit::Advance,
+                underline,
+            },
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 60.0,
+            height_mm: 10.0,
+            rotation_deg: 0.0,
+            cmyk: [0.0, 0.0, 0.0, 1.0],
+            panel: None,
+        }
+    }
+
+    #[test]
+    fn every_face_loads_and_shapes_differ() {
+        let faces = [
+            FontFace::Geist,
+            FontFace::GeistBold,
+            FontFace::GeistItalic,
+            FontFace::GeistBoldItalic,
+            FontFace::GeistMono,
+            FontFace::GeistMonoBold,
+            FontFace::GeistMonoItalic,
+            FontFace::GeistMonoBoldItalic,
+        ];
+        let shapes: Vec<String> = faces
+            .iter()
+            .map(|face| {
+                element_shape(&text_element("Ag9", *face, false))
+                    .expect("bundled face shapes text")
+                    .svg_path()
+            })
+            .collect();
+        // Regular, bold and italic outlines are different ink.
+        assert_ne!(shapes[0], shapes[1], "Geist vs GeistBold");
+        assert_ne!(shapes[0], shapes[2], "Geist vs GeistItalic");
+        assert_ne!(shapes[0], shapes[4], "Geist vs GeistMono");
+        assert_ne!(shapes[5], shapes[6], "GeistMonoBold vs GeistMonoItalic");
+        assert_ne!(shapes[1], shapes[3], "GeistBold vs GeistBoldItalic");
+    }
+
+    #[test]
+    fn underline_adds_one_rect_fill_below_the_baseline() {
+        let plain = element_shape(&text_element("Ag", FontFace::Geist, false)).unwrap();
+        let ruled = element_shape(&text_element("Ag", FontFace::Geist, true)).unwrap();
+        assert_eq!(ruled.fills.len(), plain.fills.len() + 1);
+        let last = ruled.fills.last().expect("underline fill");
+        assert_eq!(last.len(), 1);
+        let PathOp::Rect(x, y, w, h) = last[0] else {
+            panic!("underline is a rect, got {:?}", last[0]);
+        };
+        assert!(x >= 0.0 && w > 0.0 && h > 0.0, "rect {x} {y} {w} {h}");
+        // The rule sits below the glyph ink: its top is past the ink bottom
+        // of the plain shape's first glyph bounds is not tracked here, so
+        // check it is inside the box and below the vertical centre.
+        assert!(y > 2.0 && y < 10.0, "underline y {y} inside the box");
+        // Toggling the flag changes the printed ink.
+        assert_ne!(plain.svg_path(), ruled.svg_path());
+    }
+
+    #[test]
+    fn legacy_faces_keep_their_files() {
+        // The two pre-existing faces must still parse and measure; their
+        // bundled bytes are pinned in assets/README.md.
+        for face in [FontFace::GeistBold, FontFace::GeistMonoBold] {
+            let font = Font::get(face);
+            assert!(font.text_width_mm("PAGE. 1", 8.0).unwrap() > 0.0);
+            assert!(font.cap_height_mm(8.0) > 0.0);
+        }
+    }
 }

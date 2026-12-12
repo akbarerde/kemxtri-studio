@@ -31,53 +31,101 @@ pub(super) fn dimensions(
     }
 }
 
-pub(super) fn file_button(locked: bool, shell: &Entity<Shell>) -> Button {
+pub(super) fn security_cut_control(
+    current: SecurityCutDto,
+    locked: bool,
+    cx: &App,
+    shell: &Entity<Shell>,
+) -> impl IntoElement {
+    let cut_shell = shell.clone();
+    let cuts = [SecurityCutDto::Left, SecurityCutDto::Right];
+    let labels = ["common.left", "common.right"];
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().foreground)
+                .child(control_label("projects.detail.securityCut")),
+        )
+        .child(
+            ToggleGroup::new("wristband-security-cut")
+                .outline()
+                .single()
+                .segmented()
+                .children((0..2).map(|ix| {
+                    Toggle::new(("wristband-security-cut-option", ix))
+                        .label(control_label(labels[ix]))
+                        .checked(current == cuts[ix])
+                        .disabled(locked)
+                        .when(!locked, |toggle| toggle.cursor_pointer())
+                }))
+                .on_click(move |states, _, cx| {
+                    if let Some(ix) = states.iter().position(|on| *on) {
+                        let cut = cuts[ix];
+                        cut_shell.update(cx, |s, cx| s.set_security_cut(cut, cx));
+                    }
+                }),
+        )
+}
+
+fn fit_control(selected: ArtworkFitDto, locked: bool, shell: &Entity<Shell>) -> impl IntoElement {
     let shell = shell.clone();
-    Button::new("wristband-artwork-choose-zone")
+    let options = [
+        (ArtworkFitDto::Exact, "projects.detail.fitExact"),
+        (ArtworkFitDto::Fill, "projects.detail.fitFill"),
+        (ArtworkFitDto::Fit, "projects.detail.fitFit"),
+    ];
+    ToggleGroup::new("wristband-fit")
         .outline()
-        .small()
-        .icon(CatalogIcon::FileUp)
-        .label(control_label("projects.detail.chooseFile"))
-        .disabled(locked)
-        .on_click(move |_, _, cx| {
-            shell.update(cx, |s, cx| {
-                s.choose_wristband_file(WristbandFile::Artwork, cx)
-            })
+        .single()
+        .segmented()
+        .children(options.iter().enumerate().map(|(ix, &(fit, label))| {
+            Toggle::new(("wristband-fit-option", ix))
+                .label(control_label(label))
+                .checked(fit == selected)
+                .disabled(locked)
+                .when(!locked, |toggle| toggle.cursor_pointer())
+        }))
+        .on_click(move |states, _, cx| {
+            if let Some(ix) = states.iter().position(|on| *on) {
+                shell.update(cx, |s, cx| s.set_artwork_fit(options[ix].0, cx));
+            }
         })
 }
 
 pub(super) fn review(
     pending: &PendingArtwork,
     selected: ArtworkFitDto,
+    security_cut: SecurityCutDto,
+    locked: bool,
     cx: &App,
     shell: &Entity<Shell>,
 ) -> impl IntoElement {
     let apply = shell.clone();
     let cancel = shell.clone();
-    let change_fit = shell.clone();
-    let options = [
-        (ArtworkFitDto::Exact, "projects.detail.fitExact"),
-        (ArtworkFitDto::Fill, "projects.detail.fitFill"),
-        (ArtworkFitDto::Fit, "projects.detail.fitFit"),
-    ];
-    let fits = ToggleGroup::new("wristband-fit")
-        .outline()
-        .single()
-        .segmented()
-        .small()
-        .w_full()
-        .children(options.iter().enumerate().map(|(ix, &(fit, label))| {
-            Toggle::new(("wristband-fit-option", ix))
-                .flex_1()
-                .label(control_label(label))
-                .checked(fit == selected)
-                .disabled(pending.info.exact != (fit == ArtworkFitDto::Exact))
-        }))
-        .on_click(move |states, _, cx| {
-            if let Some(ix) = states.iter().position(|on| *on) {
-                change_fit.update(cx, |s, cx| s.set_pending_fit(options[ix].0, cx));
-            }
-        });
+    let actions = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            Button::new("wristband-artwork-cancel")
+                .cursor_pointer()
+                .outline()
+                .label(control_label("common.cancel"))
+                .on_click(move |_, _, cx| cancel.update(cx, Shell::cancel_pending_artwork)),
+        )
+        .child(
+            Button::new("wristband-artwork-save")
+                .primary()
+                .disabled(locked)
+                .when(!locked, |button| button.cursor_pointer())
+                .label(control_label("common.save"))
+                .on_click(move |_, _, cx| apply.update(cx, Shell::confirm_import_artwork)),
+        );
     let info = &pending.info;
     div()
         .flex()
@@ -86,12 +134,13 @@ pub(super) fn review(
         .child(
             div()
                 .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().foreground)
                 .child(info.file_name.clone()),
         )
         .child(
             div()
-                .text_xs()
+                .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(format!(
                     "{} · {}",
@@ -99,61 +148,36 @@ pub(super) fn review(
                     dimensions(info.width_px, info.height_px, info.width_mm, info.height_mm)
                 )),
         )
-        .child(fits)
         .child(
             div()
                 .flex()
-                .justify_end()
+                .flex_wrap()
+                .items_center()
                 .gap_2()
-                .child(
-                    Button::new("wristband-artwork-cancel")
-                        .outline()
-                        .small()
-                        .label(control_label("common.cancel"))
-                        .on_click(move |_, _, cx| cancel.update(cx, Shell::cancel_pending_artwork)),
-                )
-                .child(
-                    Button::new("wristband-artwork-import")
-                        .primary()
-                        .small()
-                        .label(control_label("gpui.artwork.import"))
-                        .on_click(move |_, _, cx| apply.update(cx, Shell::confirm_import_artwork)),
-                ),
+                .w_full()
+                .child(security_cut_control(security_cut, locked, cx, shell))
+                .child(fit_control(selected, locked, shell))
+                .child(div().flex_1())
+                .child(actions),
         )
 }
 
-fn preview_frame(content: impl IntoElement, cx: &App) -> impl IntoElement {
+fn preview_strip(content: impl IntoElement, _cx: &App) -> impl IntoElement {
+    let paper: Hsla = gpui_kit::rgb(0xffffff).into();
     div()
         .w_full()
-        .h(px(160.))
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
+        .aspect_ratio(225.0 / 20.0)
+        .rounded(rems(0.25))
+        .bg(paper)
+        .shadow_md()
+        .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
-        .p_4()
-        .child(
-            div()
-                .w_full()
-                .max_w(px(900.))
-                .h(px(80.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(gpui_kit::rgb(0xffffff))
-                .shadow_md()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(content),
-        )
+        .child(content)
 }
 
 pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let border = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
     let ink: Hsla = gpui_kit::rgb(0x18181b).into();
@@ -165,18 +189,14 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap_3()
             .w_full()
-            .child(preview_frame(
+            .child(preview_strip(
                 match &pending.image {
                     Some(image) => img(ImageSource::Image(image.clone()))
                         .w_full()
                         .h_full()
-                        .object_fit(match view.pending_fit {
-                            ArtworkFitDto::Exact => ObjectFit::Fill,
-                            ArtworkFitDto::Fill => ObjectFit::Cover,
-                            ArtworkFitDto::Fit => ObjectFit::Contain,
-                        })
+                        .object_fit(ObjectFit::Fill)
                         .into_any_element(),
                     None => div()
                         .text_sm()
@@ -187,15 +207,25 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                 },
                 cx,
             ))
-            .child(review(pending, view.pending_fit, cx, shell))
+            .child(review(
+                pending,
+                view.pending_fit,
+                view.open_wristband
+                    .map(|band| band.security_cut)
+                    .unwrap_or(SecurityCutDto::Left),
+                view.canvas_locked,
+                cx,
+                shell,
+            ))
+            .into_any_element()
     } else if let Some(artwork) = view.detail_artwork {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap_3()
             .w_full()
             .when_some(view.canvas_preview, |body, image| {
-                body.child(preview_frame(
+                body.child(preview_strip(
                     img(ImageSource::Image(image.clone()))
                         .w_full()
                         .h_full()
@@ -206,13 +236,13 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
             .child(
                 div()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(SharedString::from(artwork.file_name.clone())),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .text_color(muted)
                     .child(SharedString::from(format!(
                         "{} · {} · {} B",
@@ -226,21 +256,30 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                         i18n::count_format(Lang::En, f64::from(artwork.byte_size))
                     ))),
             )
-            .child(
+            .child({
+                let locked = view.canvas_locked;
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(8.))
+                    .gap_2()
+                    .w_full()
+                    .child(security_cut_control(
+                        view.open_wristband
+                            .map(|band| band.security_cut)
+                            .unwrap_or(SecurityCutDto::Left),
+                        locked,
+                        cx,
+                        shell,
+                    ))
+                    .child(fit_control(artwork.fit, locked, shell))
+                    .child(div().flex_1())
                     .child(
                         Button::new("wristband-artwork-change")
                             .disabled(view.canvas_locked)
                             .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .icon(CatalogIcon::FileUp)
-                            .label(control_label("projects.detail.changeFile"))
+                            .when(!view.canvas_locked, |button| button.cursor_pointer())
+                            .label(control_label("projects.detail.replaceArtwork"))
                             .on_click(move |_, _, cx| {
                                 choose_shell.update(cx, |this, cx| {
                                     this.choose_wristband_file(WristbandFile::Artwork, cx)
@@ -252,55 +291,82 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                             .disabled(view.canvas_locked)
                             .danger()
                             .outline()
-                            .small()
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .icon(CatalogIcon::Trash)
-                            .label(control_label("projects.detail.removeArtwork"))
+                            .when(!view.canvas_locked, |button| button.cursor_pointer())
+                            .label(control_label("common.delete"))
                             .on_click(move |_, _, cx| {
                                 remove_shell.update(cx, |this, cx| this.remove_artwork(cx));
                             }),
-                    ),
-            )
+                    )
+            })
+            .into_any_element()
     } else {
+        let choose_shell = shell.clone();
         div()
+            .id("wristband-artwork-dropzone")
+            .test_support()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.))
+            .justify_center()
+            .gap_3()
             .w_full()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(border)
-            .bg(cx.theme().secondary)
-            .py(px(48.))
+            .flex_1()
+            .min_h(rems(12.))
             .child(
-                Icon::new(CatalogIcon::ImagePlus)
-                    .size(px(28.))
-                    .text_color(muted),
+                div()
+                    .id("wristband-artwork-drop-icon")
+                    .test_support()
+                    .child(Icon::new(CatalogIcon::ImagePlus).large().text_color(muted)),
             )
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child(control_label("projects.detail.dropArtwork")),
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("wristband-artwork-drop-title")
+                            .test_support()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(control_label("projects.detail.dropArtwork")),
+                    )
+                    .child(
+                        div()
+                            .id("wristband-artwork-drop-hint")
+                            .test_support()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(control_label("projects.detail.artworkFormats")),
+                    ),
             )
-            .child(file_button(view.canvas_locked, shell))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(control_label("projects.detail.artworkFormats")),
+                Button::new("wristband-artwork-choose-zone")
+                    .outline()
+                    .label(control_label("projects.detail.chooseFile"))
+                    .accessibility_label(control_label("projects.detail.chooseFile"))
+                    .tooltip(control_label("projects.detail.chooseFile"))
+                    .disabled(view.canvas_locked)
+                    .when(!view.canvas_locked, |button| button.cursor_pointer())
+                    .on_click(move |_, _, cx| {
+                        choose_shell.update(cx, |s, cx| {
+                            s.choose_wristband_file(WristbandFile::Artwork, cx)
+                        })
+                    }),
             )
+            .into_any_element()
     };
 
+    // flex_1 lets the empty dropzone fill the step; other states stay top-aligned.
     div()
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap_4()
         .w_full()
+        .flex_1()
+        .min_h_0()
         .when(!view.canvas_locked, |body| {
             body.on_drop::<ExternalPaths>(move |paths, _, cx| {
                 if let Some(path) = paths.0.first() {
@@ -312,7 +378,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
         .when_some(view.artwork_error, |body, error| {
             body.child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .text_color(cx.theme().danger)
                     .child(error.to_owned()),
             )
@@ -322,6 +388,9 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
 
 impl Shell {
     pub(super) fn handle_artwork_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.canvas_locked() {
+            return;
+        }
         match self.service.inspect_artwork(&path) {
             Ok(info) => {
                 self.pending_fit = if info.exact {
@@ -329,29 +398,56 @@ impl Shell {
                 } else {
                     ArtworkFitDto::Fill
                 };
-                let image = match info.kind {
-                    ArtworkKindDto::Pdf => None,
-                    ArtworkKindDto::Png => std::fs::read(&path)
-                        .ok()
-                        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes))),
-                    ArtworkKindDto::Jpeg => std::fs::read(&path)
-                        .ok()
-                        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes))),
-                };
-                self.pending_artwork = Some(PendingArtwork { path, info, image });
+                let preview_task = Self::render_artwork_draft(
+                    &self.service,
+                    &path,
+                    info.kind,
+                    self.pending_fit,
+                    cx,
+                );
+                self.pending_artwork = Some(PendingArtwork {
+                    path,
+                    info,
+                    image: None,
+                    preview_task,
+                });
                 self.artwork_error = None;
             }
             Err(error) => {
-                self.pending_artwork = None;
                 self.artwork_error = Some(i18n::translate_error(&error, Lang::En));
             }
         }
         cx.notify();
     }
 
-    fn set_pending_fit(&mut self, fit: ArtworkFitDto, cx: &mut Context<Self>) {
-        self.pending_fit = fit;
-        cx.notify();
+    fn render_artwork_draft(
+        service: &Service,
+        path: &str,
+        kind: ArtworkKindDto,
+        fit: ArtworkFitDto,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Task<()> {
+        let service = service.clone();
+        let path = path.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { service.artwork_draft_png(&path, kind, fit, 1600) })
+                .await;
+            this.update(cx, |s, cx| {
+                let Some(draft) = &mut s.pending_artwork else {
+                    return;
+                };
+                match result {
+                    Ok(bytes) => {
+                        draft.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                    }
+                    Err(error) => s.artwork_error = Some(i18n::translate_error(&error, Lang::En)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
     }
 
     pub(super) fn confirm_import_artwork(&mut self, cx: &mut Context<Self>) {
@@ -361,12 +457,10 @@ impl Shell {
         let Some(pending) = self.pending_artwork.as_ref() else {
             return;
         };
-        let fit = if pending.info.exact {
-            None
-        } else {
-            Some(self.pending_fit)
-        };
-        match self.service.import_artwork(&id, &pending.path, fit) {
+        match self
+            .service
+            .import_artwork(&id, &pending.path, Some(self.pending_fit))
+        {
             Ok(artwork) => {
                 self.detail_artwork = Some(artwork);
                 self.pending_artwork = None;
@@ -381,6 +475,36 @@ impl Shell {
     fn cancel_pending_artwork(&mut self, cx: &mut Context<Self>) {
         self.pending_artwork = None;
         self.artwork_error = None;
+        cx.notify();
+    }
+
+    pub(super) fn set_security_cut(&mut self, cut: SecurityCutDto, cx: &mut Context<Self>) {
+        let Some(id) = self.open_wristband.clone() else {
+            return;
+        };
+        let Some(band) = self.wristbands.iter().find(|item| item.id == id).cloned() else {
+            return;
+        };
+        if band.security_cut == cut {
+            return;
+        }
+        let input = WristbandInput {
+            name: band.name.clone(),
+            description: band.description.clone(),
+            category: band.category.clone(),
+            material: band.material.clone(),
+            quantity: band.quantity,
+            security_cut: cut,
+        };
+        match self.service.update_wristband(&id, input) {
+            Ok(updated) => {
+                if let Some(entry) = self.wristbands.iter_mut().find(|item| item.id == id) {
+                    *entry = updated;
+                }
+                self.refresh_canvas_preview();
+            }
+            Err(error) => self.artwork_error = Some(i18n::translate_error(&error, Lang::En)),
+        }
         cx.notify();
     }
 
@@ -399,7 +523,26 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn set_imported_fit(&mut self, fit: ArtworkFitDto, cx: &mut Context<Self>) {
+    fn set_artwork_fit(&mut self, fit: ArtworkFitDto, cx: &mut Context<Self>) {
+        if self.canvas_locked() {
+            return;
+        }
+        if let Some(draft) = &mut self.pending_artwork {
+            if self.pending_fit != fit {
+                self.pending_fit = fit;
+                draft.image = None;
+                draft.preview_task = Self::render_artwork_draft(
+                    &self.service,
+                    &draft.path,
+                    draft.info.kind,
+                    fit,
+                    cx,
+                );
+                self.artwork_error = None;
+                cx.notify();
+            }
+            return;
+        }
         if self.detail_artwork.as_ref().map(|artwork| artwork.fit) == Some(fit) {
             return;
         }
@@ -409,10 +552,11 @@ impl Shell {
         match self.service.set_artwork_fit(&id, fit) {
             Ok(artwork) => {
                 self.detail_artwork = Some(artwork);
+                self.artwork_error = None;
                 self.refresh_canvas_preview();
             }
             Err(error) => {
-                self.canvas_error = Some(i18n::translate_error(&error, Lang::En));
+                self.artwork_error = Some(i18n::translate_error(&error, Lang::En));
             }
         }
         cx.notify();

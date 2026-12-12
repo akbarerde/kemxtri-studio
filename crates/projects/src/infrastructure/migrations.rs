@@ -44,4 +44,12 @@ pub(crate) const MIGRATIONS: &[(u32, &str)] = &[
         "ALTER TABLE projects_projects ADD COLUMN organizer TEXT NOT NULL DEFAULT '';
     UPDATE projects_projects SET organizer = description, description = '';",
     ),
+    (
+        4,
+        "ALTER TABLE projects_projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));",
+    ),
+    (
+        5,
+        "ALTER TABLE projects_wristbands ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));",
+    ),
 ];

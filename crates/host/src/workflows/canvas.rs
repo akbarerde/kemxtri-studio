@@ -13,7 +13,7 @@ use kemxtri_engine::wristband::{WristbandScene, render_wristband_pdf};
 use kemxtri_kernel::clock::SystemClock;
 use kemxtri_kernel::message::Message;
 use kemxtri_merge::{
-    CutDto, ElementDto, FontDto, LayoutDto, Layouts, MIN_QR_MODULE_MM, engine_element,
+    CutDto, ElementDto, FontDto, GuideDto, LayoutDto, Layouts, MIN_QR_MODULE_MM, engine_element,
 };
 use kemxtri_projects::{Projects, SecurityCutDto};
 use serde::{Deserialize, Serialize};
@@ -108,6 +108,16 @@ pub fn save(
     id: &str,
     elements: Vec<ElementDto>,
 ) -> Result<LayoutDto, CommandError> {
+    save_with_guides(state, id, elements, Vec::new())
+}
+
+/// [`save`] with the editor guides stored alongside the layout.
+pub fn save_with_guides(
+    state: &AppState,
+    id: &str,
+    elements: Vec<ElementDto>,
+    guides: Vec<GuideDto>,
+) -> Result<LayoutDto, CommandError> {
     let conn = state.lock_db()?;
     Projects::new(&conn, &SystemClock).get_wristband(id)?;
     if Datasets::new(&conn, &SystemClock).is_locked(id)? {
@@ -117,7 +127,7 @@ pub fn save(
         .into());
     }
     let tx = conn.unchecked_transaction()?;
-    let layout = Layouts::new(&conn, &SystemClock).save(id, elements)?;
+    let layout = Layouts::new(&conn, &SystemClock).save_with_guides(id, elements, guides)?;
     super::codes::note_new_rows(&conn, id, 1)?;
     status::sync(&conn, &state.assets_dir, id)?;
     tx.commit()?;
@@ -548,8 +558,14 @@ pub(crate) fn widest(
 ) -> Option<TextMetricsDto> {
     let index = column_index(columns, column)?;
     let font = Font::get(match font {
-        FontDto::GeistMonoBold => FontFace::GeistMonoBold,
+        FontDto::Geist => FontFace::Geist,
         FontDto::GeistBold => FontFace::GeistBold,
+        FontDto::GeistItalic => FontFace::GeistItalic,
+        FontDto::GeistBoldItalic => FontFace::GeistBoldItalic,
+        FontDto::GeistMono => FontFace::GeistMono,
+        FontDto::GeistMonoBold => FontFace::GeistMonoBold,
+        FontDto::GeistMonoItalic => FontFace::GeistMonoItalic,
+        FontDto::GeistMonoBoldItalic => FontFace::GeistMonoBoldItalic,
     });
     let [advance, ink_width, ink_height] = rows
         .iter()

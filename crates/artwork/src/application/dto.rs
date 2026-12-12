@@ -14,7 +14,7 @@ pub enum ArtworkKindDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArtworkFitDto {
-    /// Already 225 × 20 mm (an image: those proportions within 1%).
+    /// Match the 225 × 20 mm strip, stretching each axis if needed.
     Exact,
     /// Scaled to cover the wristband, centred, the overflow cut.
     Fill,

@@ -2,7 +2,17 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::application::dto::{ElementDto, GuideDto};
 use crate::application::ports::{LayoutRecord, LayoutRepository};
+
+/// The stored JSON shape. Rows saved before guides existed hold a bare
+/// element array; those still read as a layout without guides.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredLayout {
+    elements: Vec<ElementDto>,
+    #[serde(default)]
+    guides: Vec<GuideDto>,
+}
 
 pub(crate) struct SqliteLayoutRepository<'a>(&'a Connection);
 
@@ -24,9 +34,16 @@ impl LayoutRepository for SqliteLayoutRepository<'_> {
             .optional()
             .map_err(|e| e.to_string())?;
         row.map(|(json, saved_at_ms)| {
-            serde_json::from_str(&json)
-                .map(|elements| LayoutRecord {
+            let stored: Result<StoredLayout, _> = serde_json::from_str(&json).or_else(|_| {
+                serde_json::from_str::<Vec<ElementDto>>(&json).map(|elements| StoredLayout {
                     elements,
+                    guides: Vec::new(),
+                })
+            });
+            stored
+                .map(|stored| LayoutRecord {
+                    elements: stored.elements,
+                    guides: stored.guides,
                     saved_at_ms,
                 })
                 .map_err(|e| format!("layout elements: {e}"))
@@ -35,7 +52,11 @@ impl LayoutRepository for SqliteLayoutRepository<'_> {
     }
 
     fn put(&self, wristband_id: &str, record: &LayoutRecord) -> Result<(), String> {
-        let json = serde_json::to_string(&record.elements).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string(&StoredLayout {
+            elements: record.elements.clone(),
+            guides: record.guides.clone(),
+        })
+        .map_err(|e| e.to_string())?;
         self.0
             .execute(
                 "INSERT INTO merge_layouts (wristband_id, elements, saved_at_ms)

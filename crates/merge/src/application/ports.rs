@@ -1,11 +1,12 @@
 //! What the use cases need from storage and the engine.
 
-use super::dto::ElementDto;
+use super::dto::{ElementDto, GuideDto};
 use crate::domain::Font;
 
-/// A stored layout: its elements and when it was saved.
+/// A stored layout: its elements, editor guides and when it was saved.
 pub(crate) struct LayoutRecord {
     pub(crate) elements: Vec<ElementDto>,
+    pub(crate) guides: Vec<GuideDto>,
     pub(crate) saved_at_ms: i64,
 }
 

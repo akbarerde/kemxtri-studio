@@ -7,7 +7,7 @@ use crate::domain::{Column, ColumnKind, column_name};
 
 /// The most cells one stored row may hold past its columns, and the most
 /// characters one stored cell may hold, on load.
-const MAX_STORED_CELL_CHARS: usize = 1_000_000;
+pub(crate) const MAX_STORED_CELL_CHARS: usize = 1_000_000;
 /// The most stored columns one wristband may load with.
 const MAX_STORED_COLUMNS: usize = 50;
 /// The most rows a stored source may claim.
@@ -285,6 +285,17 @@ impl DatasetRepository for SqliteDatasetRepository<'_> {
                 "UPDATE dataset_sources SET row_count = ?2, updated_at_ms = ?3
                  WHERE wristband_id = ?1",
                 params![wristband_id, rows, now_ms],
+            )
+            .map(|_| ())
+            .map_err(text)
+    }
+
+    fn update_row(&self, wristband_id: &str, no: u32, cells: &[String]) -> Result<(), String> {
+        let json = serde_json::to_string(cells).map_err(|e| e.to_string())?;
+        self.0
+            .execute(
+                "UPDATE dataset_rows SET cells = ?3 WHERE wristband_id = ?1 AND no = ?2",
+                params![wristband_id, no, json],
             )
             .map(|_| ())
             .map_err(text)

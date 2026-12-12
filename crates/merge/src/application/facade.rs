@@ -4,7 +4,9 @@ use kemxtri_kernel::clock::{Clock, js_timestamp_ms};
 use kemxtri_kernel::uuid::Uuid;
 use rusqlite::Connection;
 
-use super::dto::{CutDto, ElementDto, LayoutDto};
+use kemxtri_kernel::message::Message;
+
+use super::dto::{CutDto, ElementDto, GuideDto, LayoutDto};
 use super::error::LayoutsError;
 use super::ports::{LayoutRecord, LayoutRepository, TextMetrics};
 use crate::domain::{
@@ -52,16 +54,19 @@ impl<'a> Layouts<'a> {
                 // Stored rows arrived via import/restore verbatim: re-run the
                 // same limits save() enforces before any consumer uses them.
                 Self::validate(&elements)?;
+                Self::validate_guides(&r.guides)?;
                 LayoutDto {
                     wristband_id: wristband_id.to_owned(),
                     elements,
                     saved_at_ms: Some(js_timestamp_ms(r.saved_at_ms)),
+                    guides: r.guides,
                 }
             }
             None => LayoutDto {
                 wristband_id: wristband_id.to_owned(),
                 elements: Vec::new(),
                 saved_at_ms: None,
+                guides: Vec::new(),
             },
         })
     }
@@ -73,6 +78,21 @@ impl<'a> Layouts<'a> {
         Ok(())
     }
 
+    /// Every guide sits inside the wristband: x within 0 to 225 mm for a
+    /// vertical guide, y within 0 to 20 mm for a horizontal one.
+    pub fn validate_guides(guides: &[GuideDto]) -> Result<(), LayoutsError> {
+        for guide in guides {
+            let limit = if guide.vertical { 225.0 } else { 20.0 };
+            if !(0.0..=limit).contains(&guide.position_mm) {
+                return Err(LayoutsError::Invalid {
+                    field: "guides",
+                    message: Message::new("error.canvas.guideOutOfRange"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Checks and stores the layout, replacing the earlier one. Nothing is
     /// stored when a rule is broken.
     pub fn save(
@@ -80,9 +100,21 @@ impl<'a> Layouts<'a> {
         wristband_id: &str,
         elements: Vec<ElementDto>,
     ) -> Result<LayoutDto, LayoutsError> {
+        self.save_with_guides(wristband_id, elements, Vec::new())
+    }
+
+    /// [`save`](Self::save) with the editor guides stored alongside.
+    pub fn save_with_guides(
+        &self,
+        wristband_id: &str,
+        elements: Vec<ElementDto>,
+        guides: Vec<GuideDto>,
+    ) -> Result<LayoutDto, LayoutsError> {
         Self::validate(&elements)?;
+        Self::validate_guides(&guides)?;
         let record = LayoutRecord {
             elements: upgrade_qr(elements),
+            guides,
             saved_at_ms: self.clock.now_unix_ms(),
         };
         self.repo

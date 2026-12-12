@@ -12,44 +12,39 @@ use gpui_kit::*;
 use kemxtri_host::{db, startup, state::AppState, workflows};
 use kemxtri_kernel::clock::SystemClock;
 
-/// App assets: the brand files under `brand/` plus GPUI Kit's full icon catalog.
+/// Bundled Studio artwork alongside GPUI Kit's icon catalog.
 struct AppAssets;
 
-const BRAND_FILES: [&str; 5] = [
-    "brand/favicon.ico",
-    "brand/favicon.png",
-    "brand/favicon.svg",
-    "brand/logo.svg",
-    "brand/mark.svg",
+const STUDIO_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "brand/favicon.ico",
+        include_bytes!("../assets/brand/favicon.ico"),
+    ),
+    (
+        "brand/favicon.png",
+        include_bytes!("../assets/brand/favicon.png"),
+    ),
+    (
+        "brand/favicon.svg",
+        include_bytes!("../assets/brand/favicon.svg"),
+    ),
+    ("brand/logo.svg", include_bytes!("../assets/brand/logo.svg")),
+    ("brand/mark.svg", include_bytes!("../assets/brand/mark.svg")),
 ];
 
 impl gpui::AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        match path {
-            "brand/favicon.ico" => Ok(Some(Cow::Borrowed(
-                include_bytes!("../assets/brand/favicon.ico").as_slice(),
-            ))),
-            "brand/favicon.png" => Ok(Some(Cow::Borrowed(
-                include_bytes!("../assets/brand/favicon.png").as_slice(),
-            ))),
-            "brand/favicon.svg" => Ok(Some(Cow::Borrowed(
-                include_bytes!("../assets/brand/favicon.svg").as_slice(),
-            ))),
-            "brand/logo.svg" => Ok(Some(Cow::Borrowed(
-                include_bytes!("../assets/brand/logo.svg").as_slice(),
-            ))),
-            "brand/mark.svg" => Ok(Some(Cow::Borrowed(
-                include_bytes!("../assets/brand/mark.svg").as_slice(),
-            ))),
-            _ => gpui_kit::assets::AllAssets.load(path),
+        if let Some(&(_, bytes)) = STUDIO_ASSETS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
+        gpui_kit::assets::AllAssets.load(path)
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut names = gpui_kit::assets::AllAssets.list(path)?;
-        for brand in BRAND_FILES {
-            if brand.starts_with(path) && !names.contains(&SharedString::from(brand)) {
-                names.push(brand.into());
+        for &(name, _) in STUDIO_ASSETS {
+            if name.starts_with(path) && !names.contains(&SharedString::from(name)) {
+                names.push(name.into());
             }
         }
         Ok(names)

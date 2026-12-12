@@ -1,6 +1,6 @@
 use super::*;
 
-const PAGE_SIZE: usize = 10;
+pub(super) const PAGE_SIZE: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Column {
@@ -13,6 +13,17 @@ pub(super) enum Column {
 }
 
 impl Column {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Organizer => "organizer",
+            Self::Description => "description",
+            Self::Category => "category",
+            Self::Material => "material",
+            Self::Quantity => "quantity",
+            Self::Status => "status",
+        }
+    }
+
     fn label(self) -> SharedString {
         control_label(match self {
             Self::Organizer => "projects.table.organizer",
@@ -90,46 +101,48 @@ impl TableKind {
         let menu_shell = shell.clone();
         let hidden = state.hidden.clone();
         let columns = Button::new(SharedString::from(format!("{prefix}-customize-columns")))
+            .cursor_pointer()
             .outline()
-            .small()
-            .icon(CatalogIcon::Columns3)
             .label(control_label("projects.table.customize"))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
+                let has_check_column = self.columns().iter().any(|column| !hidden.contains(column));
                 for &column in self.columns() {
                     let shell = menu_shell.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(column.label())
-                            .checked(!hidden.contains(&column))
-                            .on_click(move |_, _, cx| {
-                                shell.update(cx, |shell, cx| {
-                                    let hidden = &mut self.state_mut(shell).hidden;
-                                    if !hidden.remove(&column) {
-                                        hidden.insert(column);
-                                    }
-                                    cx.notify();
-                                });
-                            }),
+                        pointer_checked_menu_item(
+                            column.label(),
+                            !hidden.contains(&column),
+                            has_check_column,
+                        )
+                        .on_click(move |_, _, cx| {
+                            shell.update(cx, |shell, cx| {
+                                let hidden = &mut self.state_mut(shell).hidden;
+                                if !hidden.remove(&column) {
+                                    hidden.insert(column);
+                                }
+                                cx.notify();
+                            });
+                        }),
                     );
                 }
                 menu
             });
-        div().flex().items_center().gap_2().child(columns).when(
-            !state.selected.is_empty(),
-            |actions| {
-                let shell = shell.clone();
-                actions.child(
-                    Button::new(SharedString::from(format!("{prefix}-delete")))
-                        .small()
-                        .outline()
-                        .icon(CatalogIcon::Trash)
-                        .label(control_label("projects.table.delete"))
-                        .on_click(move |_, window, cx| {
-                            shell.update(cx, |s, cx| s.request_delete(self, None, window, cx));
-                        }),
-                )
-            },
-        )
+        let delete = (self == Self::Projects && !state.selected.is_empty()).then(|| {
+            let shell = shell.clone();
+            Button::new(SharedString::from(format!("{prefix}-delete")))
+                .cursor_pointer()
+                .outline()
+                .label(control_label("projects.table.delete"))
+                .on_click(move |_, window, cx| {
+                    shell.update(cx, |s, cx| s.request_delete(self, None, window, cx));
+                })
+        });
+        let actions = div().flex().items_center().gap_2();
+        match self {
+            Self::Projects => actions.children(delete).child(columns),
+            Self::Wristbands => actions.child(columns),
+        }
     }
 
     pub(super) fn header(
@@ -147,6 +160,7 @@ impl TableKind {
             .checked(!ids.is_empty() && selected == ids.len())
             .indeterminate(selected > 0 && selected < ids.len())
             .disabled(ids.is_empty())
+            .when(!ids.is_empty(), |checkbox| checkbox.cursor_pointer())
             .on_change(move |checked, _, cx| {
                 shell.update(cx, |shell, cx| {
                     let selected = &mut self.state_mut(shell).selected;
@@ -164,24 +178,54 @@ impl TableKind {
             Self::Projects => "projects.table.project",
             Self::Wristbands => "projects.panel.name",
         };
+        // GPUI clips content to a rectangle, so the header rounds its own top
+        // corners inside the bordered container (radius less the border width).
+        let corner = (cx.theme().radius - px(1.)).max(px(0.));
         div()
+            .id(SharedString::from(format!("{}-header", self.prefix())))
+            .test_support()
             .flex()
             .items_center()
-            .h(px(44.))
+            .h_10()
             .px_4()
             .gap_3()
             .bg(cx.theme().secondary)
+            .rounded_tl(corner)
+            .rounded_tr(corner)
             .border_b_1()
             .border_color(cx.theme().border)
             .child(select)
-            .child(table_header_cell(control_label(name), None, cx))
+            .child(
+                table_header_cell(control_label(name), None, cx)
+                    .id(SharedString::from(format!("{}-name-header", self.prefix())))
+                    .role(gpui_kit::Role::ColumnHeader)
+                    .test_support(),
+            )
             .children(
                 self.columns()
                     .iter()
                     .filter(|col| state.shows(**col))
-                    .map(|col| table_header_cell(col.label(), col.width(), cx)),
+                    .map(|col| {
+                        table_header_cell(col.label(), col.width(), cx)
+                            .id(SharedString::from(format!(
+                                "{}-{}-header",
+                                self.prefix(),
+                                col.slug()
+                            )))
+                            .test_support()
+                            .when(self == Self::Projects && *col == Column::Quantity, |cell| {
+                                cell.justify_end().text_right()
+                            })
+                            .when(
+                                *col == Column::Status && state.shows(Column::Quantity),
+                                |cell| cell.ml_3(),
+                            )
+                    }),
             )
-            .child(div().w(px(32.)).flex_shrink_0())
+            .child(match self {
+                Self::Projects => project_actions_slot(),
+                Self::Wristbands => div().w_8().flex_shrink_0(),
+            })
     }
 
     pub(super) fn row_checkbox(
@@ -200,6 +244,7 @@ impl TableKind {
         .small()
         .accessibility_label(control_label_with("print.selectRow", "name", name))
         .checked(checked)
+        .cursor_pointer()
         .on_change(move |checked, _, cx| {
             shell.update(cx, |shell, cx| {
                 let selected = &mut self.state_mut(shell).selected;
@@ -220,8 +265,6 @@ impl TableKind {
         cx: &App,
         shell: &Entity<Shell>,
     ) -> impl IntoElement {
-        let last = TableState::last_page(total);
-        let page = state.page.min(last);
         let selected = i18n::translate(
             Lang::En,
             "table.selected",
@@ -230,49 +273,10 @@ impl TableKind {
                 ("total", i18n::P::N(total as f64)),
             ],
         );
-        let page_label = i18n::translate(
-            Lang::En,
-            "table.page",
-            &[
-                ("page", i18n::P::N((page + 1) as f64)),
-                ("pages", i18n::P::N((last + 1) as f64)),
-            ],
-        );
         let prefix = match self {
             Self::Projects => "dashboard",
             Self::Wristbands => "detail",
         };
-        let buttons = [
-            ("first", "table.firstPage", CatalogIcon::ChevronsLeft, 0),
-            (
-                "prev",
-                "table.previousPage",
-                CatalogIcon::ChevronLeft,
-                page.saturating_sub(1),
-            ),
-            (
-                "next",
-                "table.nextPage",
-                CatalogIcon::ChevronRight,
-                last.min(page + 1),
-            ),
-            ("last", "table.lastPage", CatalogIcon::ChevronsRight, last),
-        ]
-        .map(|(id, key, icon, target)| {
-            let shell = shell.clone();
-            Button::new(SharedString::from(format!("{prefix}-page-{id}")))
-                .small()
-                .icon(icon)
-                .accessibility_label(control_label(key))
-                .tooltip(control_label(key))
-                .disabled(target == page)
-                .on_click(move |_, _, cx| {
-                    shell.update(cx, |shell, cx| {
-                        self.state_mut(shell).page = target;
-                        cx.notify();
-                    })
-                })
-        });
         div()
             .flex()
             .flex_wrap()
@@ -287,15 +291,73 @@ impl TableKind {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(selected)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(control_label_n("table.fixedPageSize", PAGE_SIZE as u32))
-                    .child(page_label)
-                    .child(div().flex().gap_1().children(buttons)),
-            )
+            .child(page_controls(
+                prefix,
+                state.page,
+                total,
+                shell,
+                move |shell, target| {
+                    self.state_mut(shell).page = target;
+                },
+            ))
     }
+}
+
+pub(super) fn page_controls(
+    prefix: &'static str,
+    page: usize,
+    total: usize,
+    shell: &Entity<Shell>,
+    go_to: impl Fn(&mut Shell, usize) + Copy + 'static,
+) -> gpui_kit::Div {
+    let last = TableState::last_page(total);
+    let page = page.min(last);
+    let page_label = i18n::translate(
+        Lang::En,
+        "table.page",
+        &[
+            ("page", i18n::P::N((page + 1) as f64)),
+            ("pages", i18n::P::N((last + 1) as f64)),
+        ],
+    );
+    let buttons = [
+        ("first", "table.firstPage", CatalogIcon::ChevronsLeft, 0),
+        (
+            "prev",
+            "table.previousPage",
+            CatalogIcon::ChevronLeft,
+            page.saturating_sub(1),
+        ),
+        (
+            "next",
+            "table.nextPage",
+            CatalogIcon::ChevronRight,
+            last.min(page + 1),
+        ),
+        ("last", "table.lastPage", CatalogIcon::ChevronsRight, last),
+    ]
+    .map(|(id, key, icon, target)| {
+        let shell = shell.clone();
+        Button::new(SharedString::from(format!("{prefix}-page-{id}")))
+            .small()
+            .icon(icon)
+            .accessibility_label(control_label(key))
+            .tooltip(control_label(key))
+            .disabled(target == page)
+            .when(target != page, |button| button.cursor_pointer())
+            .on_click(move |_, _, cx| {
+                shell.update(cx, |shell, cx| {
+                    go_to(shell, target);
+                    cx.notify();
+                })
+            })
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .child(control_label_n("table.fixedPageSize", PAGE_SIZE as u32))
+        .child(page_label)
+        .child(div().flex().gap_1().children(buttons))
 }

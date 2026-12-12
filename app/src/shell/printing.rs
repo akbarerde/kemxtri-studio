@@ -1,56 +1,175 @@
 use super::*;
 
 pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
-    let border = cx.theme().border;
-    let merge_shell = shell.clone();
-    let reprint_shell = shell.clone();
-    let reprint_sheets = view.merge_plan.and_then(|plan| plan.reprint_sheets);
-    let ready = view.merge_plan.is_some_and(|p| p.missing_input.is_none())
-        && view.merge_problems.is_empty()
-        && view.merge_preview.is_some()
-        && !view.print_busy;
+    let paper: Hsla = gpui_kit::rgb(0xffffff).into();
+    let ink: Hsla = gpui_kit::rgb(0x18181b).into();
+    // The imposed sheet at full content width; its height follows the
+    // engine's sheet ratio (455 x 315 mm) and the step scrolls when the
+    // sheet is taller than the window.
+    let total_sheets = view.merge_plan.map(|plan| plan.sheets_all).unwrap_or(0);
+    let last_sheet = total_sheets.saturating_sub(1) as usize;
+    let current_sheet = view.preview_sheet.min(last_sheet);
+    let nav_shell = shell.clone();
+    let page_buttons = [
+        (
+            "first",
+            "table.firstPage",
+            CatalogIcon::ChevronsLeft,
+            0usize,
+            current_sheet == 0,
+        ),
+        (
+            "prev",
+            "table.previousPage",
+            CatalogIcon::ChevronLeft,
+            current_sheet.saturating_sub(1),
+            current_sheet == 0,
+        ),
+        (
+            "next",
+            "table.nextPage",
+            CatalogIcon::ChevronRight,
+            last_sheet.min(current_sheet + 1),
+            current_sheet >= last_sheet,
+        ),
+        (
+            "last",
+            "table.lastPage",
+            CatalogIcon::ChevronsRight,
+            last_sheet,
+            current_sheet >= last_sheet,
+        ),
+    ]
+    .map(|(id, key, icon, target, at_limit)| {
+        let shell = nav_shell.clone();
+        let disabled = at_limit || view.merge_plan.is_none() || view.print_busy;
+        Button::new(SharedString::from(format!("preview-page-{id}")))
+            .small()
+            .icon(icon)
+            .accessibility_label(control_label(key))
+            .tooltip(control_label(key))
+            .disabled(disabled)
+            .when(!disabled, |button| button.cursor_pointer())
+            .on_click(move |_, _, cx| {
+                shell.update(cx, |this, cx| this.set_preview_page(target, cx));
+            })
+    });
+    let page_label = i18n::translate(
+        Lang::En,
+        "table.page",
+        &[
+            ("page", i18n::P::N((current_sheet + 1) as f64)),
+            ("pages", i18n::P::N((last_sheet + 1) as f64)),
+        ],
+    );
 
     div()
         .flex()
         .flex_col()
-        .gap(px(16.))
+        .gap_4()
         .w_full()
         .child(
             div()
+                .id("merge-preview-area")
+                .test_support()
                 .w_full()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(border)
-                .bg(cx.theme().secondary)
-                .p(px(16.))
+                .child(
+                    div()
+                        .id("merge-preview-sheet")
+                        .test_support()
+                        .w_full()
+                        .aspect_ratio(455.0 / 315.0)
+                        .rounded(px(4.))
+                        .bg(paper)
+                        .shadow_md()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when_some(view.merge_preview, |this, image| {
+                            this.child(
+                                img(ImageSource::Image(image.clone()))
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(ObjectFit::Fill),
+                            )
+                        })
+                        .when(view.merge_preview.is_none(), |this| {
+                            this.child(
+                                div()
+                                    .id("merge-preview-empty")
+                                    .test_support()
+                                    .px_4()
+                                    .text_sm()
+                                    .text_color(ink)
+                                    .child(control_label(
+                                        view.merge_plan
+                                            .and_then(|p| p.missing_input)
+                                            .unwrap_or("print.previewUnavailable"),
+                                    )),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div()
                 .flex()
                 .items_center()
-                .justify_center()
-                .when(view.merge_preview.is_some(), |this| {
-                    this.child(
-                        img(ImageSource::Image(
-                            view.merge_preview.expect("merge preview present").clone(),
-                        ))
-                        .w_full(),
-                    )
-                })
-                .when(view.merge_preview.is_none(), |this| {
-                    this.child(
-                        div()
-                            .py(px(48.))
-                            .text_sm()
-                            .text_color(cx.theme().secondary_foreground)
-                            .child(control_label(
-                                view.merge_plan
-                                    .and_then(|p| p.missing_input)
-                                    .unwrap_or("print.previewUnavailable"),
-                            )),
-                    )
-                }),
+                .justify_end()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .id("preview-page-label")
+                        .test_support()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(page_label),
+                )
+                .child(div().flex().gap_1().children(page_buttons)),
         )
-        .when(view.merge_plan.is_some(), |this| {
-            let plan = view.merge_plan.expect("merge plan present");
-            this.child(
+}
+
+impl Shell {
+    /// The Preview step panel: plan details, reprint, problems and the
+    /// Generate commit in a footer bar, like the project form panel.
+    pub(super) fn render_preview_panel(&self, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
+        let fg = cx.theme().foreground;
+        let border = cx.theme().border;
+        let merge_shell = shell.clone();
+        let reprint_shell = shell.clone();
+        let busy = self.printing.is_some();
+        let reprint_sheets = self
+            .merge_plan
+            .as_ref()
+            .and_then(|plan| plan.reprint_sheets);
+        let ready = self
+            .merge_plan
+            .as_ref()
+            .is_some_and(|p| p.missing_input.is_none())
+            && self.merge_problems.is_empty()
+            && self.merge_preview.is_some()
+            && !busy;
+        let merge_error = self.merge_error.clone().or_else(|| {
+            self.open_wristband
+                .as_ref()
+                .and_then(|id| self.print_outcomes.get(id)?.as_ref().err().cloned())
+        });
+        let merge_result = self
+            .open_wristband
+            .as_ref()
+            .and_then(|id| self.print_outcomes.get(id)?.as_ref().ok().cloned());
+
+        let mut details = div().flex().flex_col().gap_4().child(
+            div()
+                .text_xl()
+                .line_height(rems(1.75))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg)
+                .child(control_label("wizard.previewMerge")),
+        );
+        if let Some(plan) = self.merge_plan.as_ref() {
+            details = details.child(
                 div()
                     .flex()
                     .flex_col()
@@ -82,21 +201,18 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                         SharedString::from(format!("{}.{}", plan.file_base, plan.data_extension)),
                         true,
                     )),
-            )
-        })
-        .when_some(
-            view.merge_plan
-                .and_then(|p| p.missing_input)
-                .filter(|_| view.merge_preview.is_some()),
-            |this, key| this.child(div().text_sm().child(control_label(key))),
-        )
-        .when_some(reprint_sheets, |this, max| {
+            );
+            if let Some(key) = plan.missing_input.filter(|_| self.merge_preview.is_some()) {
+                details = details.child(div().text_sm().child(control_label(key)));
+            }
+        }
+        if let Some(max) = reprint_sheets {
             let label = i18n::translate(
                 Lang::En,
                 "print.sheetNumber",
                 &[("max", i18n::P::N(max.into()))],
             );
-            this.child(
+            details = details.child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -104,84 +220,122 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                     .gap_2()
                     .child(div().text_sm().child(label.clone()))
                     .child(
-                        div().w(px(88.)).child(
-                            Input::new(view.reprint_sheet_input)
-                                .small()
-                                .aria_label(label),
-                        ),
+                        div()
+                            .w(rems(5.5))
+                            .child(Input::new(&self.reprint_sheet_input).aria_label(label)),
                     )
                     .child(
                         Button::new("wristband-reprint-sheet")
-                            .small()
                             .primary()
                             .label(control_label("print.reprintSheet"))
                             .disabled(!ready)
+                            .when(ready, |button| button.cursor_pointer())
                             .on_click(move |_, _, cx| {
                                 reprint_shell
                                     .update(cx, |this, cx| this.run_merge(ScopeDto::Reprint, cx))
                             }),
                     ),
-            )
-        })
-        .when(!view.merge_problems.is_empty(), |this| {
-            this.child(div().flex().flex_col().gap(px(2.)).children(
-                view.merge_problems.iter().take(3).map(|problem| {
+            );
+        }
+        if !self.merge_problems.is_empty() {
+            details = details.child(div().flex().flex_col().gap_0p5().children(
+                self.merge_problems.iter().take(3).map(|problem| {
                     div()
-                        .text_xs()
+                        .text_sm()
                         .text_color(cx.theme().danger)
                         .child(SharedString::from(i18n::translate_message(
                             problem,
                             Lang::En,
                         )))
                 }),
-            ))
-        })
-        .when(view.merge_error.is_some(), |this| {
-            this.child(
+            ));
+        }
+        if let Some(error) = &merge_error {
+            details = details.child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .text_color(cx.theme().danger)
-                    .child(SharedString::from(
-                        view.merge_error.expect("merge error present").to_owned(),
-                    )),
-            )
-        })
-        .when(view.merge_result.is_some(), |this| {
-            this.child(
+                    .child(SharedString::from(error.clone())),
+            );
+        }
+        if let Some(result) = &merge_result {
+            details = details.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().success)
-                    .child(SharedString::from(
-                        view.merge_result.expect("merge result present").to_owned(),
-                    )),
-            )
-        })
-        .child(
-            div().flex().items_center().justify_end().w_full().child(
-                Button::new("wristband-merge-run")
-                    .when(reprint_sheets.is_none(), |button| button.primary())
-                    .when(reprint_sheets.is_some(), |button| button.outline())
-                    .small()
-                    .h(px(28.))
-                    .rounded(px(6.))
-                    .when(ready, |this| this.cursor_pointer())
-                    .icon(CatalogIcon::Merge)
-                    .label(control_label(if view.print_busy {
-                        "print.inProgress"
-                    } else if reprint_sheets.is_some() {
-                        "print.allSheets"
-                    } else {
-                        "gpui.generate.start"
-                    }))
-                    .disabled(!ready)
-                    .on_click(move |_, _, cx| {
-                        merge_shell.update(cx, |this, cx| this.run_merge(ScopeDto::All, cx));
-                    }),
-            ),
-        )
-}
+                    .child(SharedString::from(result.clone())),
+            );
+        }
 
-impl Shell {
+        div()
+            .id("preview-panel")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("preview-panel-scroll")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(details.p_6().w_full()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .w_full()
+                    .px_6()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(border)
+                    .bg(cx.theme().background)
+                    .child(
+                        Button::new("wristband-merge-run")
+                            .when(reprint_sheets.is_none(), |button| button.primary())
+                            .when(reprint_sheets.is_some(), |button| button.outline())
+                            .when(ready, |button| button.cursor_pointer())
+                            .label(control_label(if busy {
+                                "print.inProgress"
+                            } else if reprint_sheets.is_some() {
+                                "print.allSheets"
+                            } else {
+                                "gpui.generate.start"
+                            }))
+                            .disabled(!ready)
+                            .on_click(move |_, _, cx| {
+                                merge_shell
+                                    .update(cx, |this, cx| this.run_merge(ScopeDto::All, cx));
+                            }),
+                    ),
+            )
+    }
+
+    /// Show imposed sheet `sheet` (zero-based) of the current plan.
+    pub(super) fn set_preview_page(&mut self, sheet: usize, cx: &mut Context<Self>) {
+        if self.printing.is_some() {
+            return;
+        }
+        let Some(plan) = self.merge_plan.as_ref() else {
+            return;
+        };
+        if plan.sheets_all == 0 {
+            return;
+        }
+        let target = sheet.min(plan.sheets_all as usize - 1);
+        if target == self.preview_sheet {
+            return;
+        }
+        self.preview_sheet = target;
+        self.refresh_merge_preview();
+        cx.notify();
+    }
+
     pub(super) fn refresh_merge_preview(&mut self) {
         let Some(id) = self.open_wristband.clone() else {
             return;
@@ -196,15 +350,30 @@ impl Shell {
         };
         self.merge_preview = None;
         self.merge_problems.clear();
+        // Keep the selected sheet inside the plan the refresh just read.
+        let sheets = self
+            .merge_plan
+            .as_ref()
+            .map(|plan| plan.sheets_all)
+            .unwrap_or(0);
+        self.preview_sheet = if sheets == 0 {
+            0
+        } else {
+            self.preview_sheet.min(sheets as usize - 1)
+        };
         let rows = self
             .detail_data
             .as_ref()
             .map(|data| data.row_count)
             .unwrap_or(0);
         if rows > 0 {
+            // The sheet as it prints: sheet_preview renders the imposed
+            // sheet whose first row is (sheet - 1) * SLOTS_PER_SHEET + 1,
+            // the same capacity the plan's sheet count uses.
+            let sheet_no = self.preview_sheet as u32 + 1;
             match self
                 .service
-                .record_preview(&id, 1, 1600, self.canvas_saved.clone())
+                .sheet_preview(&id, sheet_no, 1600, self.canvas_saved.clone())
             {
                 Ok((bytes, problems)) => {
                     self.merge_preview = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));

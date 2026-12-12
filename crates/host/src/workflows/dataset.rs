@@ -185,6 +185,26 @@ pub fn rows(
     Ok(Datasets::new(&conn, &SystemClock).rows(id, offset, limit)?)
 }
 
+pub fn update_cell(
+    state: &AppState,
+    id: &str,
+    row: u32,
+    column: &str,
+    previous: &str,
+    value: &str,
+) -> Result<(), CommandError> {
+    let conn = state.lock_db()?;
+    let tx = conn.unchecked_transaction()?;
+    wristband(&conn, id)?;
+    Datasets::new(&conn, &SystemClock).update_cell(id, row, column, previous, value)?;
+    // A replacement can conflict with an earlier or later row, or a QR
+    // binding in another column. Reconcile reservations in the same commit.
+    codes::note_new_rows(&conn, id, 1)?;
+    status::sync(&conn, &state.assets_dir, id)?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn csv(state: &AppState, id: &str) -> Result<String, CommandError> {
     let conn = state.lock_db()?;
     wristband(&conn, id)?;

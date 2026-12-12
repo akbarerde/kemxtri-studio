@@ -2,15 +2,17 @@
 
 use crate::domain::{Project, ProjectId, Wristband, WristbandId};
 
-/// A project with its wristband count.
+/// A project with its archive status and wristband count.
 pub(crate) struct ProjectRow {
     pub(crate) project: Project,
+    pub(crate) archived: bool,
     pub(crate) wristband_count: u32,
 }
 
-/// A wristband with the name of its project.
+/// A wristband with its archive status and the name of its project.
 pub(crate) struct WristbandRow {
     pub(crate) wristband: Wristband,
+    pub(crate) archived: bool,
     pub(crate) project_name: String,
 }
 
@@ -31,6 +33,8 @@ pub(crate) trait ProjectRepository {
 
     fn insert_project(&self, project: &Project) -> Result<(), RepoError>;
     fn update_project(&self, project: &Project) -> Result<(), RepoError>;
+    /// Sets the archive flag; `false` when the project did not exist.
+    fn set_project_archived(&self, id: ProjectId, archived: bool) -> Result<bool, RepoError>;
     /// Deletes the project and its wristbands; `false` when it did not exist.
     fn delete_project(&self, id: ProjectId) -> Result<bool, RepoError>;
     fn find_project(&self, id: ProjectId) -> Result<Option<Project>, RepoError>;
@@ -42,6 +46,8 @@ pub(crate) trait ProjectRepository {
 
     fn insert_wristband(&self, wristband: &Wristband) -> Result<(), RepoError>;
     fn update_wristband(&self, wristband: &Wristband) -> Result<(), RepoError>;
+    /// Sets the archive flag; `false` when the wristband did not exist.
+    fn set_wristband_archived(&self, id: WristbandId, archived: bool) -> Result<bool, RepoError>;
     fn delete_wristband(&self, id: WristbandId) -> Result<(), RepoError>;
     fn find_wristband(&self, id: WristbandId) -> Result<Option<Wristband>, RepoError>;
     fn wristband_row(&self, id: WristbandId) -> Result<Option<WristbandRow>, RepoError>;
