@@ -66,7 +66,19 @@ async fn operator_window_at_size(
             },
             cx,
             |window, cx| {
-                cx.new(|cx| Shell::new(window, cx, service, settings_path, ThemeChoice::Light))
+                cx.new(|cx| {
+                    Shell::new(
+                        window,
+                        cx,
+                        service,
+                        settings_path,
+                        Settings {
+                            mode: AppMode::Studio,
+                            theme: ThemeChoice::Light,
+                            ..Default::default()
+                        },
+                    )
+                })
             },
         )
     })
@@ -511,7 +523,13 @@ async fn studio_chrome_places_theme_after_toggles_and_scales_search(cx: &mut Tes
     cx.update_window(handle, |_, w, cx| {
         let assert_theme_order = |w: &Window, last_toggle| {
             let theme = w.find("appearance-menu").bounds();
-            assert_eq!(w.find(last_toggle).bounds().right(), theme.left());
+            let toggle = w.find(last_toggle).bounds();
+            if last_toggle == "window-sidebar-toggle" {
+                assert!(toggle.left() > w.find("title-bar-wordmark").bounds().right());
+                assert!(toggle.right() < w.find("nav-back").bounds().left());
+            } else {
+                assert_eq!(toggle.right(), theme.left());
+            }
             assert!(theme.right() < w.find("window-minimize").bounds().left());
         };
         w.render_frame(cx);
@@ -537,6 +555,775 @@ async fn studio_chrome_places_theme_after_toggles_and_scales_search(cx: &mut Tes
             assert!(input.bounds().top() >= frame.top());
             assert!(input.bounds().bottom() <= frame.bottom());
         }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn marlow_product_cover_stays_in_the_local_store(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service.clone(), dir.path(), 900., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        w.click("marlow-products", cx);
+        w.click(("product", 0usize), cx);
+        w.click("upload-photo", cx);
+    })
+    .unwrap();
+    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/marlow/banner.jpg");
+    cx.simulate_path_prompt_response(|_| Some(vec![photo.clone()]));
+    cx.wait_for(handle, Duration::from_secs(4), |w, _| {
+        w.find("upload-photo").label() == Some("Replace photo")
+    })
+    .await;
+    cx.update_window(handle, |_, w, cx| w.click("product-save", cx))
+        .unwrap();
+    let stored = std::fs::read_dir(dir.path().join("marlow-covers"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(stored.path()).unwrap(),
+        std::fs::read(photo).unwrap()
+    );
+    assert!(service.list_projects().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn fulfilment_reorder_and_shipping_cancel_keep_the_original_status(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service, dir.path(), 1600., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        w.click("marlow-fulfilment", cx);
+        let card = |i: usize| ("pack", i);
+        let start = w.find(card(7)).bounds().center();
+        let end = w.find(card(3)).bounds().center();
+        w.drag(start, end, cx);
+        assert!(w.find(card(7)).bounds().top() > w.find(card(6)).bounds().top());
+        let start = w.find(card(7)).bounds().center();
+        let shipped = w.find(("lane", 3usize)).bounds();
+        let target = gpui::point(shipped.left() + px(40.), shipped.top() + px(110.));
+        w.drag(start, target, cx);
+        assert_eq!(w.find("submit").label(), Some("Ship order"));
+        w.click("cancel", cx);
+        assert_eq!(w.find(card(7)).bounds().center(), start);
+        w.drag(start, gpui::point(px(90.), px(250.)), cx);
+        assert!(w.try_find("parcel-slot").is_none());
+        assert_eq!(w.find(card(7)).bounds().center(), start);
+        w.click(card(7), cx);
+        assert_eq!(w.find("advance-card").label(), Some("Start packing"));
+    })
+    .unwrap();
+    let saved = std::fs::read(dir.path().join("marlow-console.json")).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(data[0]["orders"][7][7], "Unfulfilled");
+    assert!(data[0]["events"].is_null());
+}
+
+#[gpui_kit::test]
+async fn fulfilment_drag_previews_the_card_and_commits_only_on_drop(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service.clone(), dir.path(), 1600., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        w.click("marlow-fulfilment", cx);
+        for cancel in [true, false] {
+            use gpui_kit::{
+                InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point,
+                px,
+            };
+            let source = w.find(("pack", 7usize)).bounds();
+            let from = source.center();
+            let destination = w.find(("pack", 9usize)).bounds();
+            let to = point(destination.center().x, destination.bottom() + px(12.));
+            let modifiers = Default::default();
+            let left = MouseButton::Left;
+            w.dispatch_event(
+                MouseMoveEvent {
+                    position: from,
+                    pressed_button: None,
+                    modifiers,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+            w.dispatch_event(
+                MouseDownEvent {
+                    button: left,
+                    position: from,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+            for position in [point(from.x + px(6.), from.y), to] {
+                w.dispatch_event(
+                    MouseMoveEvent {
+                        position,
+                        pressed_button: Some(left),
+                        modifiers,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            assert!(cx.has_active_drag());
+            let floating = w.find("moving-order").bounds();
+            assert!(floating.contains(&to));
+            assert!(floating.size.width >= source.size.width - px(2.));
+            assert!(floating.size.height >= px(130.));
+            let slot = w.find("parcel-slot").bounds();
+            assert!((slot.center().x - destination.center().x).abs() < px(3.));
+            assert!(w.try_find("marlow-dialog").is_none());
+            if cancel {
+                w.press("escape", cx);
+                assert!(!cx.has_active_drag());
+            }
+            w.dispatch_event(
+                MouseUpEvent {
+                    button: left,
+                    position: to,
+                    modifiers,
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+            assert!(w.try_find("moving-order").is_none());
+            assert!(w.try_find("parcel-slot").is_none());
+            let current = w.find(("pack", 7usize)).bounds();
+            assert!((current.center().x - if cancel { from.x } else { to.x }).abs() < px(3.));
+        }
+    })
+    .unwrap();
+    let saved = std::fs::read(dir.path().join("marlow-console.json")).unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(fixture[0]["orders"][7][7], "Packing");
+    assert_eq!(fixture[0]["board-order"][1][1], "MS-1399");
+    assert_eq!(fixture[0]["events"].as_array().unwrap().len(), 1);
+    assert!(service.list_projects().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn both_modes_keep_panes_between_the_window_bars(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) =
+        operator_window_at_size(service, dir.path(), gpui_kit::size(px(1024.), px(680.)), cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        let title = w.find("title-bar").bounds();
+        let status = w.find("status-bar").bounds();
+        assert_eq!(title.size.height, TITLE_BAR_H);
+        assert_eq!(status.size.height, STATUS_BAR_H);
+        assert_eq!(title.size.width, status.size.width);
+        let panes_fit = |bounds: Bounds<Pixels>, title: Bounds<Pixels>, status: Bounds<Pixels>| {
+            assert_eq!(bounds.top(), title.bottom());
+            assert_eq!(bounds.bottom(), status.top());
+        };
+        panes_fit(w.find("sidebar-pane").bounds(), title, status);
+        w.click("mode.console", cx);
+        let title = w.find("title-bar").bounds();
+        let status = w.find("status-bar").bounds();
+        assert_eq!(title.size.height, TITLE_BAR_H);
+        for id in ["window-minimize", "window-maximize", "window-close"] {
+            let control = w.find(id).bounds();
+            assert_eq!(control.size.width, px(32.));
+            assert_eq!(control.size.width, control.size.height);
+            assert!((control.center().y - title.center().y).abs() <= px(1.));
+        }
+        assert_eq!(status.size.height, px(32.));
+        let sidebar = w.find("console-sidebar").bounds();
+        let nav = w.find("console-nav").bounds();
+        panes_fit(w.find("marlow-console").bounds(), nav, status);
+        panes_fit(sidebar, nav, status);
+        panes_fit(w.find("console-page").bounds(), nav, status);
+        assert_eq!(nav.top(), title.bottom());
+        assert_eq!(nav.left(), title.left());
+        assert_eq!(nav.right(), title.right());
+        assert_eq!(nav.size.height, px(48.));
+        let path = w.find("console-path").bounds();
+        let search = w.find("marlow-search").bounds();
+        assert_eq!(search.size.width, px(260.));
+        assert_eq!(search.size.height, path.size.height);
+        assert_eq!(search.top(), path.top());
+        assert_eq!(search.left() - path.right(), px(8.));
+        assert_eq!(nav.right() - search.right(), px(12.));
+        let toggle = w.find("console-sidebar-toggle").bounds();
+        let brand = w.find("title-bar-brand").bounds();
+        assert_eq!(brand.right(), sidebar.right());
+        assert!(brand.contains(&toggle.center()));
+        for id in ["appearance-menu", "window-settings"] {
+            assert!(title.contains(&w.find(id).bounds().center()));
+        }
+        assert!(w.try_find("quick-product").is_none());
+        for key in [
+            "console-back",
+            "console-forward",
+            "console-up",
+            "console-refresh",
+            "console-home",
+            "marlow-search",
+            "breadcrumb-current",
+        ] {
+            assert!(nav.contains(&w.find(key).bounds().center()));
+        }
+        let wordmark = w.find("console-wordmark").bounds();
+        assert!(wordmark.bottom() <= title.bottom());
+        assert!(title.contains(&w.find("notifications").bounds().center()));
+        let profile = w.find("marlow-profile").bounds();
+        assert!(sidebar.contains(&profile.center()));
+        assert_eq!(profile.size.height, px(48.));
+        assert_eq!(sidebar.bottom() - profile.bottom(), px(12.));
+        assert!(w.find("window-close").bounds().right() <= title.right());
+        assert!(w.try_find("marlow-export").is_none());
+        assert_eq!(
+            w.within("marlow-search").find("input-state").placeholder(),
+            Some("Search Overview")
+        );
+        w.click("marlow-search", cx);
+        assert!(w.find("marlow-dialog").visible());
+        w.click("console-sidebar-toggle", cx);
+        assert!(w.try_find("marlow-dialog").is_none());
+        assert_eq!(wordmark, w.find("console-wordmark").bounds());
+        assert!(w.try_find("console-sidebar").is_none());
+        assert_eq!(w.find("console-nav").bounds().left(), title.left());
+        assert_eq!(
+            w.find("console-sidebar-toggle").bounds().center().y,
+            toggle.center().y
+        );
+        assert!(w.try_find("marlow-profile").is_none());
+        w.click("console-sidebar-toggle", cx);
+        w.click("marlow-profile", cx);
+        assert!(w.try_find("marlow-dialog").is_none());
+        assert!(w.try_find("modal-scrim").is_none());
+        let badge = w.find("profile-badge").bounds();
+        assert!(sidebar.contains(&badge.center()));
+        w.click("profile-badge", cx);
+        assert!(w.try_find("badge-logo").is_none());
+        let mark = w.find("profile-badge-back").bounds();
+        assert!((mark.center().x - badge.center().x).abs() < px(1.));
+        assert!((mark.center().y - badge.center().y).abs() < px(1.));
+        let start = badge.center();
+        w.drag(start, gpui::point(start.x + px(12.), start.y + px(30.)), cx);
+        assert_eq!(w.find("profile-badge").bounds(), badge);
+        assert!(w.find("profile-badge-back").visible());
+        w.drag(start, gpui::point(start.x, start.y + px(100.)), cx);
+        assert!(w.try_find("profile-badge").is_none());
+        w.click("marlow-profile", cx);
+        assert!(w.find("badge-logo").visible());
+        w.click("profile-menu", cx);
+        assert!(w.try_find("profile-badge").is_none());
+        let menu = w.find("profile-popover").bounds();
+        assert_eq!(menu.bottom(), profile.bottom());
+        assert!(w.try_find("modal-scrim").is_none());
+        w.click("profile-account", cx);
+        let panel = w.find("marlow-dialog").bounds();
+        assert!(panel.top() >= nav.bottom() && panel.bottom() <= status.top());
+        assert_eq!(w.find("modal-scrim").bounds().left(), sidebar.right());
+        assert!(sidebar.right() < panel.left());
+        w.press("escape", cx);
+        w.click("marlow-profile", cx);
+        assert!(w.find("profile-badge").visible());
+        w.press("escape", cx);
+        assert!(w.try_find("profile-badge").is_none());
+        w.click("window-settings", cx);
+        assert!(w.find("page-settings").visible());
+        w.click("marlow-home", cx);
+        assert_eq!(
+            w.within("marlow-search").find("input-state").placeholder(),
+            Some("Search Overview")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn console_nav_uses_the_same_history_for_buttons_keys_and_breadcrumbs(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service, dir.path(), 900., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        assert_eq!(w.find("console-up").disabled(), Some(true));
+        assert_eq!(w.find("console-back").disabled(), Some(true));
+        assert_eq!(w.find("console-forward").disabled(), Some(true));
+        w.click("marlow-orders/drafts", cx);
+        w.click("breadcrumb-up", cx);
+        assert!(w.find("page-orders").visible());
+        w.click("create-order", cx);
+        assert!(w.find("marlow-dialog").visible());
+        w.click("cancel", cx);
+        w.click("orders-row-0", cx);
+        assert!(w.find("receipt").visible());
+        w.click("console-back", cx);
+        assert!(w.find("page-orders").visible());
+        w.click("console-forward", cx);
+        assert!(w.find("receipt").visible());
+        w.press("alt-left", cx);
+        assert!(w.find("page-orders").visible());
+        w.press("alt-right", cx);
+        assert!(w.find("receipt").visible());
+        w.click("console-back", cx);
+        w.click("marlow-customers", cx);
+        assert_eq!(w.find("console-forward").disabled(), Some(true));
+        w.press("ctrl-k", cx);
+        w.input("export", cx);
+        w.press("enter", cx);
+        assert!(w.find("submit").visible());
+        w.click("cancel", cx);
+        w.click("console-home", cx);
+        assert_eq!(w.find("console-up").disabled(), Some(true));
+        w.click("marlow-orders/abandoned", cx);
+        w.click("console-up", cx);
+        assert!(w.find("page-orders").visible());
+        w.press("alt-up", cx);
+        assert_eq!(w.find("console-up").disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn console_refresh_keeps_the_open_order_and_rejects_invalid_data(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service, dir.path(), 900., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        w.click("marlow-orders", cx);
+        w.click("orders-row-0", cx);
+        let path = dir.path().join("marlow-console.json");
+        let mut rows: serde_json::Value =
+            serde_json::from_str(include_str!("../../assets/marlow/store.json")).unwrap();
+        rows["orders"][0][7] = "Ready to ship".into();
+        rows["orders"].as_array_mut().unwrap().swap(0, 1);
+        let data = serde_json::json!([rows, "KEMXTRI", []]);
+        std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        w.click("console-refresh", cx);
+        assert_eq!(w.find("breadcrumb-current").label(), Some("MS-1403"));
+        assert_eq!(w.find("advance-order").label(), Some("Ship order"));
+        std::fs::write(&path, b"invalid").unwrap();
+        w.press("f5", cx);
+        assert_eq!(w.find("advance-order").label(), Some("Ship order"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn console_search_and_compact_dialogs_share_geometry(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service, dir.path(), 1600., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        w.click("marlow-orders/abandoned", cx);
+        let mut check_field = |id: &'static str, placeholder: &str| {
+            let frame = w.find(id).bounds();
+            let icon = w.within(id).find("search-icon").bounds();
+            let input = w.within(id).find("input-state");
+            assert_eq!(frame.size.height, px(32.));
+            assert_eq!(input.placeholder(), Some(placeholder));
+            assert_eq!(frame.center().y, icon.center().y);
+            assert!((input.bounds().center().y - frame.center().y).abs() <= px(1.));
+            if id == "marlow-search" {
+                icon.left() - input.bounds().right()
+            } else {
+                input.bounds().left() - icon.right()
+            }
+        };
+        assert_eq!(
+            check_field("marlow-search", "Search Abandoned checkouts"),
+            check_field("marlow-filter", "Search checkouts")
+        );
+        w.click("marlow-filter", cx);
+        w.input("aisha", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("orders/abandoned-row-1").is_none());
+        w.click("orders/abandoned-row-0", cx);
+        assert_eq!(w.find("dialog-total").label(), Some("$245.00"));
+        w.click("cancel", cx);
+        w.click("marlow-orders/drafts", cx);
+        assert_eq!(
+            w.within("marlow-filter").find("input-state").placeholder(),
+            Some("Search drafts")
+        );
+        w.click("orders/drafts-row-0", cx);
+        assert_eq!(w.find("dialog-total").label(), Some("$378.00"));
+        let dialog = w.find("marlow-dialog").bounds();
+        assert!((dialog.center().y - w.find("marlow-console").bounds().center().y).abs() <= px(1.));
+        assert!(dialog.size.height < px(460.));
+        w.click("draft-invoice", cx);
+        assert!(w.find("document-wordmark").visible());
+        assert!(w.find("receipt-download").visible());
+        w.click("invoice-back", cx);
+        w.click("submit", cx);
+        w.click("marlow-payments", cx);
+        w.click("payments-row-0", cx);
+        assert!(w.find("document-wordmark").visible());
+        assert!(w.find("receipt-print").visible());
+        w.click("dismiss", cx);
+        w.click("marlow-team", cx);
+        w.click("team-row-0", cx);
+        assert!(w.find("marlow-dialog").bounds().size.height < px(360.));
+        w.press("escape", cx);
+        assert!(w.try_find("marlow-dialog").is_none());
+    })
+    .unwrap();
+    let saved = std::fs::read(dir.path().join("marlow-console.json")).unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(fixture[0]["orders/drafts"][0][3], "Invoice sent");
+}
+
+#[gpui_kit::test]
+async fn stock_preview_uses_reorder_threshold_and_only_save_changes_stock(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service, dir.path(), 900., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        w.click("marlow-inventory", cx);
+        w.click("inventory-row-0", cx);
+        assert_eq!(w.find("stock-decrease").disabled(), Some(true));
+        assert_eq!(w.find("stock-preview").label(), Some("Out of stock"));
+        w.click("cancel", cx);
+        w.click("inventory-row-2", cx);
+        w.click("stock-increase", cx);
+        assert_eq!(w.find("stock-change").label(), Some("+1"));
+        w.click("cancel", cx);
+        w.click("inventory-row-2", cx);
+        assert_eq!(w.find("stock-change").label(), Some("No change"));
+        w.click("stock-input", cx);
+        w.press("ctrl-a", cx);
+        w.input("-1", cx);
+        w.render_frame(cx);
+        assert!(w.find("stock-error").visible());
+        assert_eq!(w.find("submit").disabled(), Some(true));
+        w.press("ctrl-a", cx);
+        w.input("12", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("stock-preview").label(), Some("Low stock"));
+        w.click("stock-increase", cx);
+        assert_eq!(w.find("stock-preview").label(), Some("In stock"));
+        assert_eq!(w.find("stock-change").label(), Some("+10"));
+        w.click("submit", cx);
+    })
+    .unwrap();
+    let saved = std::fs::read(dir.path().join("marlow-console.json")).unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(fixture[0]["inventory"][2][2], "13");
+    assert_eq!(fixture[0]["inventory"][2][4], "In stock");
+}
+
+#[gpui_kit::test]
+async fn console_sheets_and_collection_edits_stay_local(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service.clone(), dir.path(), 1600., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        w.click("notifications", cx);
+        w.click("read-all", cx);
+        w.click("notify-settings", cx);
+        assert!(w.find("page-settings").visible());
+        assert!(w.try_find("assistant").is_none());
+        w.click("profile-menu", cx);
+        w.click("profile-account", cx);
+        w.click("profile-assistant", cx);
+        w.click(("prompt", 0usize), cx);
+        w.click("new-chat", cx);
+        w.click("close-assistant", cx);
+        assert!(w.try_find("assistant").is_none());
+        assert!(w.find("marlow-profile").visible());
+        w.click("marlow-orders", cx);
+        w.click("orders-row-0", cx);
+        w.click("receipt", cx);
+        assert!(w.find("document-wordmark").visible());
+        assert!(w.find("receipt-download").visible());
+        w.click("dismiss", cx);
+        w.click("marlow-collections", cx);
+        w.click(("collection", 0usize), cx);
+        w.click(("choose", 0usize), cx);
+        w.click("cancel", cx);
+        w.click(("collection", 0usize), cx);
+        w.click(("choose", 1usize), cx);
+        w.click("submit", cx);
+        w.click(("visibility", 0usize), cx);
+    })
+    .unwrap();
+    let saved = std::fs::read(dir.path().join("marlow-console.json")).unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(fixture[0]["collections"][0][5], "0,1,3,7,8,10,29");
+    assert_eq!(fixture[0]["collections"][0][3], "Hidden");
+    assert!(fixture[2].as_array().unwrap().iter().any(|t| t == "read-0"));
+    assert!(service.list_projects().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn marlow_store_pages_render_and_filter_demo_orders(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service, dir.path(), 1600., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        assert!(w.try_find("rail-assistant").is_none());
+        assert!(w.try_find("assistant").is_none());
+        assert!(w.find("marlow-home").visible());
+        assert_eq!(
+            w.find("console-sidebar-toggle").label(),
+            Some("Hide sidebar")
+        );
+        w.click("console-sidebar-toggle", cx);
+        assert_eq!(w.find("console-title").bounds().left(), px(24.));
+        assert_eq!(
+            w.find("console-sidebar-toggle").label(),
+            Some("Show sidebar")
+        );
+        assert!(w.try_find("marlow-orders").is_none());
+        w.click("console-sidebar-toggle", cx);
+        let title = w.find("console-title").bounds();
+        let subtitle = w.find("console-subtitle").bounds();
+        assert_eq!(title.left(), px(248. + 24.));
+        assert_eq!(title.size.height, px(24.));
+        assert_eq!(subtitle.top(), title.bottom());
+        assert_eq!(subtitle.size.height, px(20.));
+        for key in [
+            "products",
+            "customers",
+            "orders/drafts",
+            "orders/abandoned",
+            "fulfilment",
+            "returns",
+            "collections",
+            "inventory",
+            "reviews",
+            "discounts",
+            "analytics",
+            "payments",
+            "channels",
+            "team",
+            "settings",
+            "help",
+            "orders",
+        ] {
+            w.click(SharedString::from(format!("marlow-{key}")), cx);
+            assert!(
+                w.find(SharedString::from(format!("page-{key}"))).visible(),
+                "{key}"
+            );
+            let heading = w.find("console-title").bounds();
+            assert_eq!(heading.origin, title.origin, "{key}");
+            assert_eq!(
+                w.find("console-subtitle").bounds().origin,
+                subtitle.origin,
+                "{key}"
+            );
+            assert!(w.try_find("assistant").is_none(), "{key}");
+        }
+        w.click(("marlow-tab", 1usize), cx);
+        assert!(w.try_find("orders-row-0").is_none());
+        assert!(w.find("orders-row-1").visible());
+        w.click(("marlow-tab", 0usize), cx);
+        w.click("next-page", cx);
+        assert!(w.find("orders-row-12").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn marlow_console_navigates_and_saves_demo_changes_separately(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let (handle, _) = operator_window(service.clone(), dir.path(), 900., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        assert!(w.find("marlow-console").visible());
+        w.click("marlow-orders", cx);
+        w.click("orders-row-0", cx);
+        assert_eq!(w.find("advance-order").label(), Some("Mark packed"));
+        w.click("advance-order", cx);
+        assert_eq!(w.find("advance-order").label(), Some("Ship order"));
+        w.click("advance-order", cx);
+        assert!(w.find("marlow-dialog").visible());
+        w.click("cancel", cx);
+        w.click("marlow-products", cx);
+        w.click(("product", 0usize), cx);
+        assert!(w.find("product-save").visible());
+        w.click("marlow-search", cx);
+        w.input("Create order", cx);
+        w.click(("search-result", 0usize), cx);
+        w.click("cancel", cx);
+        w.click("product-save", cx);
+        assert!(w.find("new-product").visible());
+        w.click("marlow-customers", cx);
+        w.click("customers-row-0", cx);
+        assert!(w.find("customer-order").visible());
+        w.click("profile-menu", cx);
+        w.click("profile-account", cx);
+        w.click("marlow-studio", cx);
+        assert_eq!(
+            Settings::load(&dir.path().join("settings.json")).mode,
+            AppMode::Studio
+        );
+    })
+    .unwrap();
+    let saved = std::fs::read(dir.path().join("marlow-console.json")).unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(fixture[0]["orders"][0][7], "Ready to ship");
+    assert_eq!(fixture[0]["products"][0][0], "Linen Boxy Shirt");
+    assert!(service.list_projects().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn only_new_console_is_reachable_from_studio(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    assert_eq!(Settings::load(&path).mode, AppMode::Console);
+    let service = Service::new(test_state(dir.path()));
+    let (handle, shell) = operator_window(service.clone(), dir.path(), 1200., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mode.console", cx);
+        assert_eq!(Settings::load(&path).mode, AppMode::Console);
+        w.click("profile-menu", cx);
+        assert!(w.try_find("marlow-wristbands").is_none());
+        assert!(w.try_find_by_label("Wristband Order").is_none());
+        assert!(w.try_find("app-sidebar").is_none());
+        w.click("profile-notifications", cx);
+        assert!(w.find("marlow-dialog").visible());
+        w.press("escape", cx);
+        w.click("profile-menu", cx);
+        w.click("profile-billing", cx);
+        assert!(w.find("page-settings").visible());
+        w.click("profile-menu", cx);
+        w.click("profile-logout", cx);
+        assert!(w.find("demo-login").visible());
+        assert!(w.try_find("console-page").is_none());
+        w.press("escape", cx);
+        w.click("demo-continue", cx);
+        assert!(w.try_find("demo-login").is_none());
+        assert_eq!(
+            w.within("marlow-search").find("input-state").placeholder(),
+            Some("Search Overview")
+        );
+        w.click("profile-menu", cx);
+        w.click("profile-account", cx);
+        w.click("marlow-studio", cx);
+        assert_eq!(Settings::load(&path).mode, AppMode::Studio);
+        assert!(shell.read(cx).nav_back.is_empty());
+        assert!(w.find("projects-title").visible());
+    })
+    .unwrap();
+    assert!(service.list_projects().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn isolated_review_fixture_holds_the_whole_order(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        gpui_kit::size(px(1280.), px(1200.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |w, cx| cx.new(|cx| orders::Demo::new(w, cx)),
+            )
+        })
+        .await
+        .unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("orders-list").visible());
+        w.click("orders-query", cx);
+        w.input("1048", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("WO-1047").is_none());
+        w.click("open-WO-1048", cx);
+        assert_eq!(w.find("order-status").label(), Some("Needs review"));
+        w.click(("order-approve", 0usize), cx);
+        assert_eq!(w.find("order-status").label(), Some("Needs review"));
+        w.click(("order-revise", 1usize), cx);
+        assert_eq!(w.find("order-status").label(), Some("Revision requested"));
+        w.click(("order-approve", 1usize), cx);
+        assert_eq!(w.find("order-status").label(), Some("Ready for production"));
+        w.click("order-reset", cx);
+        assert_eq!(w.find("order-status").label(), Some("Needs review"));
+        w.click("orders-return", cx);
+        assert!(w.find("orders-list").visible());
+        w.click("orders-query", cx);
+        w.press("ctrl-a", cx);
+        w.input("ruang main", cx);
+        w.render_frame(cx);
+        assert!(w.find("open-WO-1046").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn wristband_workspace_opens_recent_projects_and_skips_archived_ones(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(test_state(dir.path()));
+    let current = service
+        .create_project("City Run".into(), String::new(), String::new())
+        .unwrap();
+    let archived = service
+        .create_project("Old show".into(), String::new(), String::new())
+        .unwrap();
+    service.set_project_archived(&archived.id, true).unwrap();
+    let (handle, shell) = operator_window(service, dir.path(), 900., cx).await;
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let sidebar = w.within("app-sidebar");
+        assert!(sidebar.try_find_by_label("Old show").is_none());
+        assert!(sidebar.try_find_by_label("Orders").is_none());
+        let row = sidebar.find_by_label("City Run");
+        w.within(row.path()[row.path().len() - 2].clone())
+            .click("sidebar-item", cx);
+        assert_eq!(shell.read(cx).open_project.as_ref(), Some(&current.id));
+        assert_eq!(
+            w.within("app-sidebar").find_by_label("City Run").selected(),
+            Some(true)
+        );
+        w.click("nav-back", cx);
+        assert!(shell.read(cx).open_project.is_none());
+        w.click("sidebar-settings", cx);
+        assert_eq!(shell.read(cx).section, SidebarSection::Settings);
     })
     .unwrap();
 }
@@ -574,11 +1361,15 @@ async fn studio_navigation_keeps_compact_insets_at_zoom(cx: &mut TestAppContext)
                 w.render_frame(cx);
 
                 let pane = w.find("sidebar-pane").bounds();
+                let module = w.find("current-module").bounds();
                 let sidebar = w.within("app-sidebar");
                 let [projects, registry, history] = ["Projects", "Code registry", "History"]
                     .map(|name| sidebar.find_by_label(name).bounds());
                 let inset = snapped(base * 0.75);
-                assert_eq!(device_px(projects.top() - pane.top()), inset);
+                let studio = sidebar.find_by_label("Production").bounds();
+                assert_eq!(device_px(module.top() - pane.top()), inset);
+                assert_eq!(device_px(studio.top() - module.bottom()), inset);
+                assert_eq!(device_px(projects.top() - studio.top()), snapped(base * 2.));
                 for row in [projects, registry, history] {
                     assert_eq!(device_px(row.left() - pane.left()), inset);
                     assert_eq!(
@@ -602,47 +1393,35 @@ async fn studio_navigation_keeps_compact_insets_at_zoom(cx: &mut TestAppContext)
 
                 let back = w.find("nav-back").bounds();
                 let forward = w.find("nav-forward").bounds();
-                let bar_top = w.find("title-bar").bounds().bottom();
-                let bar_bottom = bar_top + NAV_BAR_H;
+                let bar_top = w.find("title-bar").bounds().top();
+                let bar_bottom = bar_top + TITLE_BAR_H;
                 let center_y = device_px(frame.top() + frame.bottom());
                 for control in [back, forward, frame, search] {
                     assert_eq!(device_px(control.size.height), snapped(base * 2.));
                     assert_eq!(device_px(control.top() + control.bottom()), center_y);
                 }
-                // The bar's bottom border sits inside its 48 px height, so the
+                // The bar's bottom border sits inside its 56 px height, so the
                 // content box the fields center in is 1 px shorter. GPUI snaps
                 // the resulting half-pixel insets down, so the bottom inset can
                 // measure 1 device px above the top one.
                 let top_inset = device_px(frame.top() - bar_top);
                 let bottom_inset = device_px(bar_bottom - TITLE_BAR_BORDER_H - frame.bottom());
-                let inset = snapped((NAV_BAR_H - TITLE_BAR_BORDER_H - base * 2.) / 2.);
+                let inset = snapped((TITLE_BAR_H - TITLE_BAR_BORDER_H - base * 2.) / 2.);
                 assert_eq!(top_inset, inset);
                 assert!((inset..=inset + 1).contains(&bottom_inset));
 
-                let home = w.find(("nav-crumb", 0usize));
-                assert_eq!(home.label(), Some("Home"));
-                let home = home.bounds();
-                let leading = device_px(home.left() - frame.left());
+                let root = w.find(("nav-crumb", 1usize));
+                assert_eq!(root.label(), Some("Projects"));
+                let mut previous = root.bounds();
+                let leading = device_px(previous.left() - frame.left());
                 assert_eq!(leading, gap);
-                assert_eq!(device_px(home.top() - frame.top()), leading);
-                assert_eq!(device_px(frame.bottom() - home.bottom()), leading);
-                assert_eq!(device_px(home.size.width), device_px(home.size.height));
-                // Square at the field's inner height: 2 rem minus 2 x 0.25 rem padding.
-                // At fractional scale/offset combos GPUI snaps the inner edges
-                // outward by a device pixel, so compare against the segments
-                // below and allow 1 device px against the theoretical value.
-                let home_height = device_px(home.size.height);
-                assert!((snapped(base * 1.5) - 1..=snapped(base * 1.5) + 1).contains(&home_height));
-                let center_y = device_px(frame.top() + frame.bottom());
-                let mut previous = home;
-                for (index, label) in ["Projects", &project_name, &wristband_name]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let index = index + 1;
+                assert_eq!(previous.left(), short_projects.left());
+                let home_height = device_px(previous.size.height);
+                for (index, label) in [&project_name, &wristband_name].into_iter().enumerate() {
+                    let index = index + 2;
                     let separator = w.find(("nav-chevron", index)).bounds();
                     let segment = w.find(("nav-crumb", index));
-                    assert_eq!(segment.label(), Some(label));
+                    assert_eq!(segment.label(), Some(label.as_str()));
                     let segment = segment.bounds();
                     assert_eq!(device_px(segment.top() + segment.bottom()), center_y);
                     // Clickable and current segments share the field's inner height.
@@ -651,14 +1430,11 @@ async fn studio_navigation_keeps_compact_insets_at_zoom(cx: &mut TestAppContext)
                     assert_eq!(device_px(separator.left() - previous.right()), gap);
                     assert_eq!(device_px(segment.left() - separator.right()), gap);
                     assert!(segment.size.width > base);
-                    if index == 1 {
-                        assert_eq!(segment, short_projects);
-                    }
                     previous = segment;
                 }
                 assert_eq!(device_px(frame.right() - previous.right()), leading);
 
-                w.click(("nav-crumb", 0usize), cx);
+                w.click(("nav-crumb", 1usize), cx);
                 assert!(shell.read(cx).open_project.is_none());
             }
         })
@@ -681,15 +1457,12 @@ async fn projects_toolbar_and_wordmark_fit_at_minimum_window_size(cx: &mut TestA
         assert_eq!(brand.left(), title_bar.left());
         assert_eq!(brand.top(), title_bar.top());
         assert_eq!(brand.bottom(), title_bar.bottom() - TITLE_BAR_BORDER_H);
-        assert_eq!(
-            [
-                wordmark.left() - brand.left(),
-                brand.right() - wordmark.right(),
-                wordmark.top() - brand.top(),
-                brand.bottom() - wordmark.bottom(),
-            ],
-            [TITLE_BAR_BRAND_INSET; 4],
-        );
+        assert_eq!(brand.size.width, SIDE_PANE_WIDTH);
+        assert_eq!(wordmark.size.height, LOGO_HEIGHT);
+        assert_eq!(wordmark.left() - brand.left(), px(20.));
+        let toggle = w.find("window-sidebar-toggle").bounds();
+        assert!(toggle.left() > wordmark.right());
+        assert!(toggle.right() <= brand.right());
 
         let check_layout = |w: &Window| {
             let page = w.find("app-page").bounds();
@@ -956,11 +1729,11 @@ async fn project_detail_matches_projects_page_geometry(cx: &mut TestAppContext) 
 
         let title = w.find("project-detail-title").bounds();
         let subtitle = w.find("project-detail-subtitle").bounds();
-        assert_eq!(title.size.height, px(28.), "detail title height");
+        assert_eq!(title.size.height, px(24.), "detail title height");
         assert_eq!(subtitle.size.height, px(20.), "detail subtitle height");
         assert_eq!(
             subtitle.top() - title.bottom(),
-            px(2.),
+            px(0.),
             "title to subtitle gap"
         );
 
@@ -1059,7 +1832,7 @@ async fn wristband_detail_header_stepper_and_dropzone_geometry(cx: &mut TestAppC
 
         let title = w.find("wristband-detail-title").bounds();
         let subtitle = w.find("wristband-detail-subtitle").bounds();
-        assert_eq!(title.size.height, px(28.), "wristband detail title height");
+        assert_eq!(title.size.height, px(24.), "wristband detail title height");
         assert_eq!(
             subtitle.size.height,
             px(20.),
@@ -1067,7 +1840,7 @@ async fn wristband_detail_header_stepper_and_dropzone_geometry(cx: &mut TestAppC
         );
         assert_eq!(
             subtitle.top() - title.bottom(),
-            px(2.),
+            px(0.),
             "title to subtitle gap"
         );
 
@@ -1230,13 +2003,14 @@ async fn wristband_detail_header_stepper_and_dropzone_geometry(cx: &mut TestAppC
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
         let page = w.find("records-page").bounds();
+        let heading = w.find("records-heading").bounds();
         let title = w.find("records-title").bounds();
         let subtitle = w.find("records-subtitle").bounds();
-        assert_eq!(title.size.height, px(28.), "records title height");
+        assert_eq!(title.size.height, px(24.), "records title height");
         assert_eq!(subtitle.size.height, px(20.), "records subtitle height");
         assert_eq!(
             subtitle.top() - title.bottom(),
-            px(2.),
+            px(0.),
             "records title to subtitle gap"
         );
         assert_eq!(
@@ -1245,10 +2019,12 @@ async fn wristband_detail_header_stepper_and_dropzone_geometry(cx: &mut TestAppC
             "records page top padding"
         );
         assert_eq!(
-            title.left() - page.left(),
+            heading.left() - page.left(),
             px(24.),
             "records page left padding"
         );
+        assert_eq!(title.left(), heading.left());
+        assert_eq!(title.left(), subtitle.left());
         let query = w.find("registry-query").bounds();
         assert_eq!(
             query.top() - subtitle.bottom(),
@@ -1279,7 +2055,7 @@ async fn panel_forms_use_default_control_sizes(cx: &mut TestAppContext) {
     .await;
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
-        assert_eq!(w.find("project-form-title").bounds().size.height, px(28.));
+        assert_eq!(w.find("project-form-title").bounds().size.height, px(24.));
         assert_eq!(
             w.find("project-form-description").bounds().size.height,
             px(20.)
@@ -1316,7 +2092,7 @@ async fn panel_forms_use_default_control_sizes(cx: &mut TestAppContext) {
     .await;
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
-        assert_eq!(w.find("wristband-form-title").bounds().size.height, px(28.));
+        assert_eq!(w.find("wristband-form-title").bounds().size.height, px(24.));
         assert_eq!(
             w.find("wristband-form-subtitle").bounds().size.height,
             px(20.)
@@ -2536,7 +3312,7 @@ async fn delete_dialog_cancels_and_retries_only_failed_objects(cx: &mut TestAppC
 
 #[gpui_kit::test]
 async fn studio_navigation_registry_and_theme_are_keyboard_operable(cx: &mut TestAppContext) {
-    use gpui_kit::component::theme::{ThemeMode, oklch};
+    use gpui_kit::component::theme::ThemeMode;
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(test_state(dir.path()));
     let project = service
@@ -2635,21 +3411,25 @@ async fn studio_navigation_registry_and_theme_are_keyboard_operable(cx: &mut Tes
             assert_eq!(t.mode == ThemeMode::Dark, dark);
             assert_eq!(
                 t.background,
-                if dark {
-                    oklch(0.141, 0.005, 285.823)
-                } else {
-                    oklch(1., 0., 0.)
-                }
+                gpui_kit::Hsla::from(gpui_kit::rgb(if dark { 0x121314 } else { 0xf8f7f4 }))
             );
-            assert_eq!(t.sidebar, t.background);
-            assert_eq!(t.tokens.sidebar.color, t.background);
-            assert!(t.tokens.sidebar_accent.background.is_transparent());
+            let palette = crate::theme::Palette::new(dark);
+            assert_eq!(t.sidebar, palette.side);
+            assert_eq!(t.tokens.sidebar.color, palette.side);
+            assert_eq!(t.tokens.button_primary.background, palette.primary.into());
+            assert_eq!(t.button_primary_foreground, palette.on_primary);
+            assert!(!t.tokens.sidebar_accent.background.is_transparent());
             assert_eq!(t.sidebar_accent, t.accent);
             assert!(!t.sidebar_accent.is_transparent());
             assert_eq!(t.sidebar_border, t.border);
             assert_eq!(t.popover, t.group_box);
-            assert_eq!(t.input.a, if dark { 0.15 } else { 1. });
-            assert_eq!(t.radius_lg, px(10.));
+            assert_eq!(t.input.a, 1.);
+            assert_eq!(
+                t.primary,
+                gpui_kit::Hsla::from(gpui_kit::rgb(if dark { 0xb3a1c6 } else { 0x205a61 }))
+            );
+            assert_eq!(t.radius, px(8.));
+            assert_eq!(t.radius_lg, t.radius);
         })
         .unwrap();
         cx.wait_for(handle, Duration::from_secs(2), |w, _| {
@@ -3010,11 +3790,9 @@ async fn title_bar_settings_gear_sits_beside_theme_menu(cx: &mut TestAppContext)
         );
         assert!(gear.bottom() <= title_bar.bottom());
         assert!(gear.right() < w.find("window-minimize").bounds().left());
-        // Every title-bar icon button shares one box: 32 wide, and the bar's
-        // content height (40px bar minus its 1px bottom border).
+        // Window controls span the header. The sidebar toggle stays square beside the logo.
         let content_h = TITLE_BAR_H - TITLE_BAR_BORDER_H;
         for id in [
-            "window-sidebar-toggle",
             "appearance-menu",
             "window-settings",
             "window-minimize",

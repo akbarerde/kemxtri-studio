@@ -638,7 +638,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
         .py_2()
         .border_b_1()
         .border_color(border)
-        .bg(cx.theme().background)
+        .bg(cx.theme().group_box)
         .child(add::toolbar(
             shell,
             locked || view.canvas_elements.len() >= 20,
@@ -673,7 +673,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                 .left_0()
                 .right_0()
                 .h(px(20.))
-                .bg(cx.theme().background)
+                .bg(cx.theme().group_box)
                 .border_b_1()
                 .border_color(border)
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -704,7 +704,11 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                     div()
                         .absolute()
                         .left(px((x + 3.0) as f32))
-                        .top(px(9.))
+                        .top_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .line_height(rems(1.))
                         .text_xs()
                         .text_color(muted)
                         .child(SharedString::from(format!("{}", mm as i64)))
@@ -721,7 +725,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                 .top_0()
                 .bottom_0()
                 .w(px(20.))
-                .bg(cx.theme().background)
+                .bg(cx.theme().group_box)
                 .border_r_1()
                 .border_color(border)
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -754,7 +758,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                 .left_0()
                 .w(px(20.))
                 .h(px(20.))
-                .bg(cx.theme().background)
+                .bg(cx.theme().group_box)
                 .border_r_1()
                 .border_b_1()
                 .border_color(border),
@@ -789,7 +793,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                 .top(px(strip_top as f32))
                 .w(px(strip_w as f32))
                 .h(px(strip_h as f32))
-                .rounded(px(4.))
+                .rounded(crate::theme::RADIUS)
                 .bg(paper)
                 .shadow_md()
                 .flex()
@@ -1235,7 +1239,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
             .py_2()
             .border_t_1()
             .border_color(border)
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .child(
                 div()
                     .id("canvas-elements-scroll")
@@ -1624,7 +1628,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .bg(cx.theme().background)
+                .bg(cx.theme().muted.opacity(0.6))
                 .cursor(if view.canvas_eyedropper {
                     CursorStyle::Crosshair
                 } else if view.canvas_panning || view.canvas_dragging {
@@ -3889,8 +3893,9 @@ impl Shell {
                 div()
                     .id("canvas-panel-title")
                     .test_support()
-                    .text_xl()
-                    .line_height(rems(1.75))
+                    .font_family(crate::theme::display_font())
+                    .text_size(rems(1.125))
+                    .line_height(rems(1.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
                     .child(text),

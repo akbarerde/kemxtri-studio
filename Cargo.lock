@@ -4781,6 +4781,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "time",
+ "usvg",
  "winsafe",
 ]
 

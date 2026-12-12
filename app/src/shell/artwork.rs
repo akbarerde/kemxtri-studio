@@ -167,7 +167,7 @@ fn preview_strip(content: impl IntoElement, _cx: &App) -> impl IntoElement {
     div()
         .w_full()
         .aspect_ratio(225.0 / 20.0)
-        .rounded(rems(0.25))
+        .rounded(crate::theme::RADIUS)
         .bg(paper)
         .shadow_md()
         .overflow_hidden()

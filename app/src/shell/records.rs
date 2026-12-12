@@ -82,32 +82,65 @@ impl Records {
     }
 }
 
-fn record(id: String, primary: String, detail: String, cx: &App) -> impl IntoElement {
+fn record(
+    id: String,
+    primary: String,
+    detail: String,
+    status: SharedString,
+    code: bool,
+    cx: &App,
+) -> impl IntoElement {
     div()
         .id(SharedString::from(id))
         .test_support()
         .role(gpui_kit::Role::Group)
-        .aria_label(SharedString::from(format!("{primary} · {detail}")))
+        .aria_label(SharedString::from(format!(
+            "{primary} · {status} · {detail}"
+        )))
         .flex()
-        .flex_col()
-        .gap_1()
-        .py_2()
+        .items_center()
+        .gap_3()
+        .py_3()
         .border_b_1()
         .border_color(cx.theme().border)
         .child(
             div()
-                .text_sm()
-                .line_height(rems(1.25))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(cx.theme().foreground)
-                .child(primary),
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(rems(0.8125))
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(code, |text| {
+                            text.font_family(cx.theme().mono_font_family.clone())
+                        })
+                        .child(primary),
+                )
+                .when(!detail.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .font_features(crate::theme::tabular_numbers())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(detail),
+                    )
+                }),
         )
-        .child(
-            div()
-                .text_sm()
-                .line_height(rems(1.25))
-                .text_color(cx.theme().muted_foreground)
-                .child(detail),
+        .child(status_badge(status, cx.theme().muted_foreground))
+}
+
+fn records_empty(title: SharedString, description: SharedString, cx: &App) -> impl IntoElement {
+    Empty::new()
+        .flex_none()
+        .border_1()
+        .bg(cx.theme().group_box)
+        .header(
+            EmptyHeader::new()
+                .title(EmptyTitle::new().child(title))
+                .description(EmptyDescription::new().child(description)),
         )
 }
 
@@ -120,29 +153,14 @@ impl Render for Records {
             .min_h_0()
             .overflow_y_scroll()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .id("records-title")
-                            .test_support()
-                            .text_xl()
-                            .line_height(rems(1.75))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().foreground)
-                            .child(control_label(self.section.title_key())),
-                    )
-                    .child(
-                        div()
-                            .id("records-subtitle")
-                            .test_support()
-                            .text_sm()
-                            .line_height(rems(1.25))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(control_label(self.section.description_key())),
-                    ),
+                page_heading(
+                    "records",
+                    control_label(self.section.title_key()),
+                    control_label(self.section.description_key()),
+                    cx,
+                )
+                .id("records-heading")
+                .test_support(),
             )
             .p_6()
             .flex()
@@ -154,9 +172,12 @@ impl Render for Records {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().id("registry-query").test_support().flex_1().child(
-                        Input::new(&self.input).aria_label(control_label("registry.search")),
-                    ))
+                    .child(
+                        search_field(&self.input, control_label("registry.search"), false, cx)
+                            .id("registry-query")
+                            .test_support()
+                            .flex_1(),
+                    )
                     .child(
                         Button::new("registry-search")
                             .cursor_pointer()
@@ -180,83 +201,104 @@ impl Render for Records {
                         .on_click(cx.listener(|this, _, _, cx| this.open(this.section, cx))),
                 ),
             Some(Ok(Data::Registry(totals, found))) => {
-                page = page.child(i18n::translate(
-                    Lang::En,
-                    "gpui.registry.totals",
-                    &[
-                        ("active", i18n::P::N(totals.active.into())),
-                        ("retired", i18n::P::N(totals.retired.into())),
-                    ],
-                ));
+                page = page.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(i18n::translate(
+                            Lang::En,
+                            "gpui.registry.totals",
+                            &[
+                                ("active", i18n::P::N(totals.active.into())),
+                                ("retired", i18n::P::N(totals.retired.into())),
+                            ],
+                        )),
+                );
                 if self.query.is_empty() {
-                    return page.child(control_label("registry.findTitle"));
-                }
-                if found.matches.is_empty() {
-                    return page.child(control_label_with(
-                        "registry.noMatch",
-                        "query",
-                        &self.query,
+                    return page.child(records_empty(
+                        control_label("registry.findTitle"),
+                        control_label("registry.searchHelp"),
+                        cx,
                     ));
                 }
-                page.children(found.matches.iter().map(|item| {
-                    let status = match item.status {
-                        CodeStatusDto::Active => "registry.active",
-                        CodeStatusDto::Retired => "registry.retired",
-                    };
-                    let mut parts = vec![control_label(status).to_string()];
-                    parts.extend(
-                        [item.project_name.clone(), item.wristband_name.clone()]
-                            .into_iter()
-                            .flatten(),
-                    );
-                    if let Some(row) = item.row {
-                        parts.push(control_label_n_row(row));
-                    }
-                    record(
-                        format!("issued-code-{}", item.code),
-                        item.code.clone(),
-                        parts.join(" · "),
+                if found.matches.is_empty() {
+                    return page.child(records_empty(
+                        control_label("registry.noMatchTitle"),
+                        control_label_with("registry.noMatch", "query", &self.query),
                         cx,
-                    )
-                }))
+                    ));
+                }
+                page.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(found.matches.iter().map(|item| {
+                            let status = match item.status {
+                                CodeStatusDto::Active => "registry.active",
+                                CodeStatusDto::Retired => "registry.retired",
+                            };
+                            let mut parts = Vec::new();
+                            parts.extend(
+                                [item.project_name.clone(), item.wristband_name.clone()]
+                                    .into_iter()
+                                    .flatten(),
+                            );
+                            if let Some(row) = item.row {
+                                parts.push(control_label_n_row(row));
+                            }
+                            record(
+                                format!("issued-code-{}", item.code),
+                                item.code.clone(),
+                                parts.join(" · "),
+                                control_label(status),
+                                true,
+                                cx,
+                            )
+                        })),
+                )
                 .when(found.more, |p| {
                     p.child(control_label("gpui.registry.moreMatches"))
                 })
             }
             Some(Ok(Data::History(runs))) => {
                 if runs.is_empty() {
-                    return page
-                        .child(control_label("history.emptyTitle"))
-                        .child(control_label("history.emptyDescription"));
+                    return page.child(records_empty(
+                        control_label("history.emptyTitle"),
+                        control_label("history.emptyDescription"),
+                        cx,
+                    ));
                 }
                 const PAGE_SIZE: usize = 20;
-                page.children(
-                    runs.iter()
-                        .skip(self.page * PAGE_SIZE)
-                        .take(PAGE_SIZE)
-                        .map(|run| {
-                            let scope = match run.scope {
-                                ScopeDto::All => "history.scope.all",
-                                ScopeDto::NewRows => "history.scope.newRows",
-                                ScopeDto::Reprint => "history.scope.reprint",
-                            };
-                            record(
-                                format!("history-run-{}", run.id),
-                                format!("{} · {}", run.project_name, run.wristband_name),
-                                format!(
-                                    "{} · {} · {} {}–{} · {} {}–{}",
-                                    i18n::day_month(run.generated_at_ms, Lang::En),
+                page.child(
+                    div().flex().flex_col().children(
+                        runs.iter()
+                            .skip(self.page * PAGE_SIZE)
+                            .take(PAGE_SIZE)
+                            .map(|run| {
+                                let scope = match run.scope {
+                                    ScopeDto::All => "history.scope.all",
+                                    ScopeDto::NewRows => "history.scope.newRows",
+                                    ScopeDto::Reprint => "history.scope.reprint",
+                                };
+                                record(
+                                    format!("history-run-{}", run.id),
+                                    format!("{} · {}", run.project_name, run.wristband_name),
+                                    format!(
+                                        "{} · {} {}–{} · {} {}–{}",
+                                        i18n::day_month(run.generated_at_ms, Lang::En),
+                                        control_label("history.sheets"),
+                                        run.first_sheet,
+                                        run.last_sheet,
+                                        control_label("history.rows"),
+                                        run.first_row,
+                                        run.last_row
+                                    ),
                                     control_label(scope),
-                                    control_label("history.sheets"),
-                                    run.first_sheet,
-                                    run.last_sheet,
-                                    control_label("history.rows"),
-                                    run.first_row,
-                                    run.last_row
-                                ),
-                                cx,
-                            )
-                        }),
+                                    false,
+                                    cx,
+                                )
+                            }),
+                    ),
                 )
                 .when(runs.len() > PAGE_SIZE, |p| {
                     p.child(

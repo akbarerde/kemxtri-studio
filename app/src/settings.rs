@@ -6,6 +6,13 @@ use gpui_kit::WindowAppearance;
 
 use crate::i18n::Lang;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppMode {
+    #[default]
+    Console,
+    Studio,
+}
+
 /// Persisted theme choice. `System` follows the window's appearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeChoice {
@@ -50,6 +57,7 @@ impl ThemeChoice {
 /// settings table in the store; this file is the shell's own record.
 #[derive(Clone, Copy)]
 pub struct Settings {
+    pub mode: AppMode,
     pub theme: ThemeChoice,
     pub lang: Lang,
 }
@@ -57,7 +65,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: ThemeChoice::default(),
+            mode: AppMode::default(),
+            theme: ThemeChoice::Dark,
             lang: Lang::En,
         }
     }
@@ -90,6 +99,10 @@ impl Settings {
             })
             .unwrap_or_default();
         Self {
+            mode: match value.get("mode").and_then(|m| m.as_str()) {
+                Some("studio") => AppMode::Studio,
+                _ => AppMode::Console,
+            },
             theme,
             lang: value
                 .get("lang")
@@ -104,7 +117,11 @@ impl Settings {
             let _ = std::fs::create_dir_all(parent);
         }
         let text = format!(
-            "{{\n  \"theme\": \"{}\",\n  \"lang\": \"{}\"\n}}\n",
+            "{{\n  \"mode\": \"{}\",\n  \"theme\": \"{}\",\n  \"lang\": \"{}\"\n}}\n",
+            match self.mode {
+                AppMode::Console => "console",
+                AppMode::Studio => "studio",
+            },
             self.theme.code(),
             self.lang.code()
         );

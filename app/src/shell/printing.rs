@@ -79,7 +79,7 @@ pub(super) fn render(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl I
                         .test_support()
                         .w_full()
                         .aspect_ratio(455.0 / 315.0)
-                        .rounded(px(4.))
+                        .rounded(crate::theme::RADIUS)
                         .bg(paper)
                         .shadow_md()
                         .overflow_hidden()
@@ -162,46 +162,83 @@ impl Shell {
 
         let mut details = div().flex().flex_col().gap_4().child(
             div()
-                .text_xl()
-                .line_height(rems(1.75))
+                .font_family(crate::theme::display_font())
+                .text_size(rems(1.125))
+                .line_height(rems(1.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .child(control_label("wizard.previewMerge")),
         );
         if let Some(plan) = self.merge_plan.as_ref() {
-            details = details.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .child(detail_value(
-                        cx,
-                        control_label("canvas.rows"),
-                        SharedString::from(i18n::count_format(Lang::En, f64::from(plan.row_count))),
-                        false,
-                    ))
-                    .child(detail_value(
-                        cx,
-                        control_label("canvas.sheets"),
-                        SharedString::from(i18n::count_format(
-                            Lang::En,
-                            f64::from(plan.sheets_all),
-                        )),
-                        false,
-                    ))
-                    .child(detail_value(
-                        cx,
-                        control_label("print.pdf"),
-                        SharedString::from(format!("{}.pdf", plan.file_base)),
-                        false,
-                    ))
-                    .child(detail_value(
-                        cx,
-                        control_label("print.dataFile"),
-                        SharedString::from(format!("{}.{}", plan.file_base, plan.data_extension)),
-                        true,
-                    )),
-            );
+            let counts = [
+                ("canvas.rows", plan.row_count),
+                ("canvas.sheets", plan.sheets_all),
+            ];
+            let outputs = [
+                (
+                    "preview-pdf-name",
+                    "print.pdf",
+                    format!("{}.pdf", plan.file_base),
+                ),
+                (
+                    "preview-data-name",
+                    "print.dataFile",
+                    format!("{}.{}", plan.file_base, plan.data_extension),
+                ),
+            ];
+            details = details
+                .child(div().flex().gap_2().children(counts.map(|(key, value)| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(control_label(key)),
+                        )
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_features(crate::theme::tabular_numbers())
+                                .child(i18n::count_format(Lang::En, value.into())),
+                        )
+                })))
+                .children(outputs.map(|(id, key, file)| {
+                    let file = SharedString::from(file);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(control_label(key)),
+                        )
+                        .child(
+                            div()
+                                .id(id)
+                                .test_support()
+                                .role(gpui_kit::Role::Group)
+                                .aria_label(file.clone())
+                                .text_sm()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .child(file.clone())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(file.clone()).build(window, cx)
+                                }),
+                        )
+                }));
             if let Some(key) = plan.missing_input.filter(|_| self.merge_preview.is_some()) {
                 details = details.child(div().text_sm().child(control_label(key)));
             }
@@ -281,7 +318,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(details.p_6().w_full()),
+                    .child(details.p_4().w_full()),
             )
             .child(
                 div()
@@ -290,11 +327,11 @@ impl Shell {
                     .justify_end()
                     .gap_2()
                     .w_full()
-                    .px_6()
+                    .px_4()
                     .py_3()
                     .border_t_1()
                     .border_color(border)
-                    .bg(cx.theme().background)
+                    .bg(cx.theme().group_box)
                     .child(
                         Button::new("wristband-merge-run")
                             .when(reprint_sheets.is_none(), |button| button.primary())

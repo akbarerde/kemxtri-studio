@@ -1,6 +1,13 @@
-# KEMXTRI Studio
+# KEMXTRI
 
-Offline Windows desktop app for producing wristband print sheets. Import artwork, prepare generated or imported codes, lay out the canvas, and generate print-ready PDFs — reprints stay identical, sheet for sheet. No account, no server; all data stays on the PC in `%APPDATA%\KEMXTRI Studio`.
+KEMXTRI is a Windows desktop app for the internal operations team. It opens in Console on first use and remembers the last mode on this PC. In Console, choose the three dots on the profile card, then Account → Studio. In Studio, choose Console at the top of the sidebar. Use Ctrl+Shift+E or the button beside the logo to toggle the sidebar in either mode.
+
+Click the name or photo in the sidebar to open the hanging badge. Click the badge to flip it or pull it down and release to dismiss it. The three-dot menu also offers Billing, Notifications and Log out. Log out returns to a local demo screen. Continue opens Overview without a password. This screen provides no access control.
+
+- **Console** opens the KEMXTRI demo store. Its native GPUI layout follows the [Marlow Studio demo](https://marlow-studio-e-commerce-store-admin-v1.21st.app/). The store link and team addresses use `kemxtri.com`. Its sample data, chart series and store photos are bundled locally. Store edits are saved in `marlow-console.json` in the app data folder. Product covers accept PNG or JPEG files up to 16 MB. Saving a product copies its uploaded photo into `marlow-covers/`. Settings → Reset demo data restores the sample store and leaves those copies on disk. Payments, refunds, invites and channel connections are simulations. The Assistant answers sample questions locally. The demo supports draft orders, a fulfilment board, return decisions, manual and automatic collections, CSV export and PDF downloads for receipts, invoices and payment records. Only orders with known line items can show a full item breakdown. The dashboard includes fixed sample metrics.
+- **Studio** works offline with local projects and imported `.kemxtri` files. Import artwork, generate or import codes, lay out wristbands, and export print-ready PDFs. Reprints stay identical, sheet for sheet. Data stays on the PC in `%APPDATA%\KEMXTRI Studio`.
+
+See the [design system](docs/DESIGN.md) and [Console workflows](docs/UI-UX.md) for the desktop layout, controls, keyboard shortcuts and demo data.
 
 ## Quick start
 

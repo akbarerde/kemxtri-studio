@@ -279,6 +279,16 @@ pub struct Canvas<'w> {
 }
 
 impl Canvas<'_> {
+    /// Fills vector outlines in page millimetres, measured from the top left.
+    pub fn fill_paths_mm(&mut self, paths: &[Vec<crate::element::PathOp>], cmyk: [f32; 4]) {
+        self.content.save_state();
+        self.content
+            .transform([1., 0., 0., -1., 0., self.page_height_pt]);
+        self.set_cmyk(cmyk);
+        crate::wristband::fill_shapes(&mut self.content, paths);
+        self.content.restore_state();
+    }
+
     /// Draws one wristband into `slot`.
     pub fn draw_wristband(
         &mut self,

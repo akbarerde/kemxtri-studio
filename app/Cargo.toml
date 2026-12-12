@@ -34,6 +34,7 @@ kemxtri-projects.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
 time.workspace = true
+usvg.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winsafe.workspace = true

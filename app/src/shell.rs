@@ -14,12 +14,19 @@ use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::base::{Placement, TestSupportExt as _, TooltipOverlay, TooltipRequest};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem,
+};
 
 mod artwork;
 mod canvas;
 mod data;
 mod deletion;
+mod marlow;
+mod motion;
+use gpui_kit::AnimationExt as _;
+#[cfg(test)]
+mod orders;
 mod printing;
 mod records;
 mod tables;
@@ -44,9 +51,9 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, CursorStyle, ElementId, Entity, ExternalPaths,
     Focusable as _, FontWeight, Hsla, Image, ImageFormat, ImageSource, InteractiveElement as _,
     IntoElement, KeyUpEvent, MouseButton, ObjectFit, ParentElement as _, PathPromptOptions, Pixels,
-    Point, Render, ScrollDelta, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, StyledImage as _, Subscription, TextStyleRefinement, Window, WindowControlArea,
-    deferred, div, img, px, relative, rems, svg,
+    Point, Render, ScrollDelta, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Window, WindowControlArea, deferred, div, img, px, relative,
+    rems, svg,
 };
 use kemxtri_artwork::{ArtworkDto, ArtworkFileDto, ArtworkFitDto, ArtworkKindDto};
 use kemxtri_dataset::{
@@ -66,20 +73,20 @@ use tables::{Column, TableKind, TableState};
 
 use crate::i18n::{self, Lang};
 use crate::service::Service;
-use crate::settings::{Settings, ThemeChoice};
+use crate::settings::{AppMode, Settings, ThemeChoice};
 
 /// The brand wordmark's native aspect from `brand/logo.svg`
 /// (viewBox 3027.006 × 512); every rendering derives its other
 /// dimension from this so the glyphs are never stretched.
 const LOGO_ASPECT: f32 = 3027.006 / 512.;
-/// Title bar height (a touch taller than the Kit 34px metric).
-const TITLE_BAR_H: Pixels = px(40.);
+/// Console and Studio use the same header and sidebar dimensions.
+const TITLE_BAR_H: Pixels = px(56.);
+const STATUS_BAR_H: Pixels = px(28.);
 const TITLE_BAR_BORDER_H: Pixels = px(1.);
-const TITLE_BAR_BRAND_INSET: Pixels = px(12.);
-/// Height of the Back/Forward navigation bar under the title bar.
-const NAV_BAR_H: Pixels = px(48.);
+const LOGO_HEIGHT: Pixels = px(20.);
+const SIDEBAR_WIDTH: f32 = 248.;
 const CONTROL_WIDTH: Pixels = px(32.);
-const SIDE_PANE_WIDTH: Pixels = px(256.);
+const SIDE_PANE_WIDTH: Pixels = px(SIDEBAR_WIDTH);
 const PANEL_MIN_WIDTH: f32 = 256.;
 const PANEL_MAX_WIDTH: f32 = 512.;
 const PANEL_STEP: f32 = 64.;
@@ -200,6 +207,7 @@ impl ChartRange {
 #[derive(Clone)]
 struct MaterialSeriesInfo {
     name: SharedString,
+    total: u32,
     color: Hsla,
 }
 
@@ -278,6 +286,17 @@ struct NavLocation {
     project: Option<String>,
     wristband: Option<String>,
     wizard_step: WizardStep,
+}
+
+impl NavLocation {
+    fn root(section: SidebarSection) -> Self {
+        Self {
+            section,
+            project: None,
+            wristband: None,
+            wizard_step: WizardStep::Artwork,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -422,13 +441,72 @@ fn appearance_menu(shell: &Entity<Shell>, theme: ThemeChoice) -> impl IntoElemen
         .dropdown_menu(move |menu, _, _| theme_options(menu, &shell, theme))
 }
 
+fn brand_logo(id: &'static str, color: Hsla) -> impl IntoElement {
+    svg()
+        .path("brand/logo.svg")
+        .id(id)
+        .test_support()
+        .w(LOGO_HEIGHT * LOGO_ASPECT)
+        .h(LOGO_HEIGHT)
+        .text_color(color)
+}
+
+fn sidebar_toggle(open: bool) -> (CatalogIcon, SharedString) {
+    let (icon, key) = if open {
+        (CatalogIcon::PanelLeftClose, "sidebar.hide")
+    } else {
+        (CatalogIcon::PanelLeftOpen, "sidebar.show")
+    };
+    (icon, control_label(key))
+}
+
+fn mode_switch(mode: AppMode, shell: &Entity<Shell>) -> impl IntoElement {
+    let shell = shell.clone();
+    ToggleGroup::new("app-mode")
+        .w_full()
+        .outline()
+        .single()
+        .segmented()
+        .children(
+            [
+                (AppMode::Console, "mode.console"),
+                (AppMode::Studio, "mode.studio"),
+            ]
+            .into_iter()
+            .map(|(value, key)| {
+                Toggle::new(key)
+                    .flex_1()
+                    .label(control_label(key))
+                    .cursor_pointer()
+                    .checked(mode == value)
+            }),
+        )
+        .on_click(move |states, _, cx| {
+            if let Some(ix) = states.iter().position(|checked| *checked) {
+                shell.update(cx, |s, cx| {
+                    s.set_mode([AppMode::Console, AppMode::Studio][ix], cx)
+                });
+            }
+        })
+}
+
 fn workspace_sidebar(
-    section: SidebarSection,
+    view: &PageView,
     cx: &App,
     shell: &Entity<Shell>,
     id: &'static str,
     collapsed: bool,
 ) -> impl IntoElement {
+    let recent: Vec<_> = view
+        .projects
+        .iter()
+        .filter(|project| !project.archived)
+        .take(5)
+        .collect();
+    let current = view.open_project.map(|project| project.id.as_str());
+    let in_recent = recent
+        .iter()
+        .any(|project| Some(project.id.as_str()) == current);
     let menu = SidebarMenu::new().gap_1().children(
         [
             (SidebarSection::Projects, "sidebar-projects"),
@@ -441,15 +519,10 @@ fn workspace_sidebar(
                 .id(id)
                 .cursor_pointer()
                 .icon(item.icon())
-                .text_color(cx.theme().sidebar_foreground.opacity(0.75))
-                .active(item == section)
-                .label_style(StyleRefinement {
-                    text: TextStyleRefinement {
-                        font_weight: Some(FontWeight::NORMAL),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
+                .rounded(crate::theme::RADIUS)
+                .text_size(rems(0.8125))
+                .text_color(cx.theme().sidebar_foreground)
+                .active(item == view.section && !in_recent)
                 .on_click(move |_, _, cx| shell.update(cx, |s, cx| s.open_section(item, cx)))
         }),
     );
@@ -458,7 +531,87 @@ fn workspace_sidebar(
         .collapsed(collapsed)
         .w(SIDE_PANE_WIDTH)
         .h_full()
-        .child(menu)
+        .header(
+            div()
+                .id("current-module")
+                .test_support()
+                .flex()
+                .items_center()
+                .w_full()
+                .child(mode_switch(AppMode::Studio, shell)),
+        )
+        .child(SidebarGroup::new(control_label("sidebar.production")).child(menu))
+        .when(!recent.is_empty(), |sidebar| {
+            sidebar.child(
+                SidebarGroup::new(control_label("sidebar.recentProjects")).child(
+                    SidebarMenu::new()
+                        .gap_1()
+                        .children(recent.into_iter().map(|project| {
+                            let shell = shell.clone();
+                            let project_id = project.id.clone();
+                            SidebarMenuItem::new(project.name.clone())
+                                .id(SharedString::from(format!("recent-project-{project_id}")))
+                                .icon(CatalogIcon::FolderOpen)
+                                .rounded(crate::theme::RADIUS)
+                                .text_size(rems(0.8125))
+                                .active(Some(project.id.as_str()) == current)
+                                .disable(view.editing_form)
+                                .when(!view.editing_form, |item| item.cursor_pointer())
+                                .on_click(move |_, _, cx| {
+                                    shell.update(cx, |s, cx| s.open_project(project_id.clone(), cx))
+                                })
+                        })),
+                ),
+            )
+        })
+        .footer({
+            let shell = shell.clone();
+            Button::new("sidebar-settings")
+                .ghost()
+                .w_full()
+                .justify_start()
+                .cursor_pointer()
+                .icon(CatalogIcon::Settings)
+                .label(control_label("nav.settings"))
+                .when(view.section == SidebarSection::Settings, |b| {
+                    b.bg(cx.theme().sidebar_accent)
+                })
+                .on_click(move |_, _, cx| {
+                    shell.update(cx, |s, cx| s.open_section(SidebarSection::Settings, cx))
+                })
+        })
+}
+
+fn page_heading(
+    id: &'static str,
+    title: SharedString,
+    subtitle: SharedString,
+    cx: &App,
+) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-title")))
+                .test_support()
+                .font_family(crate::theme::display_font())
+                .text_size(rems(1.125))
+                .line_height(rems(1.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().foreground)
+                .child(title),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-subtitle")))
+                .test_support()
+                .text_xs()
+                .line_height(rems(1.25))
+                .text_color(cx.theme().muted_foreground)
+                .child(subtitle),
+        )
 }
 
 fn section_header(
@@ -482,6 +635,7 @@ fn section_header(
                 .child(
                     div()
                         .text_sm()
+                        .font_family(crate::theme::display_font())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(cx.theme().foreground)
                         .child(title),
@@ -498,72 +652,70 @@ fn section_header(
         .child(action)
 }
 
-struct MetricCardData {
+fn metric_card(
     id: &'static str,
+    icon: CatalogIcon,
     label: SharedString,
-    value: u32,
-    description: SharedString,
+    value: Option<u32>,
+    description: Option<SharedString>,
     note: SharedString,
-}
-
-fn metric_card(card: &MetricCardData, cx: &App) -> impl IntoElement {
-    let border = cx.theme().border;
-    let fg = cx.theme().foreground;
+    cx: &App,
+) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
-
     div()
-        .id(card.id)
+        .id(id)
         .test_support()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
         .flex_1()
         .min_w_0()
+        .py_3()
+        .gap_0p5()
+        .px_4()
+        .min_h(if description.is_some() {
+            rems(7.375)
+        } else {
+            rems(6.)
+        })
+        .justify_between()
         .rounded(cx.theme().radius)
+        .bg(cx.theme().group_box)
         .border_1()
-        .border_color(border)
+        .border_color(cx.theme().border)
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .line_height(rems(1.25))
-                        .text_color(muted)
-                        .child(card.label.clone()),
-                )
-                .child(
-                    div()
-                        .text_2xl()
-                        .line_height(rems(1.75))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(i18n::count_format(Lang::En, card.value as f64)),
-                ),
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_xs()
+                .text_color(muted)
+                .child(label)
+                .child(Icon::new(icon).small().text_color(cx.theme().primary)),
         )
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap_0p5()
+                .font_features(crate::theme::tabular_numbers())
+                .font_family(crate::theme::display_font())
+                .text_2xl()
+                .line_height(rems(1.75))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().group_box_foreground)
                 .child(
-                    div()
-                        .text_sm()
-                        .line_height(rems(1.25))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .child(card.description.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .line_height(rems(1.))
-                        .text_color(muted)
-                        .child(card.note.clone()),
+                    value
+                        .map(|n| i18n::count_format(Lang::En, n.into()))
+                        .unwrap_or_else(|| "-".into()),
                 ),
+        )
+        .when_some(description, |card, text| {
+            card.child(div().text_xs().line_height(rems(1.25)).child(text))
+        })
+        .child(
+            div()
+                .text_xs()
+                .line_height(rems(1.))
+                .text_color(muted)
+                .child(note),
         )
 }
 
@@ -574,7 +726,7 @@ fn chart_range_tabs(selected: ChartRange, _cx: &App, shell: &Entity<Shell>) -> i
             .outline()
             .single()
             .segmented()
-            .w(px(252.))
+            .w(rems(15.75))
             .children(ChartRange::ALL.into_iter().enumerate().map(|(ix, range)| {
                 Toggle::new(("dashboard-range", ix))
                     .flex_1()
@@ -590,9 +742,6 @@ fn chart_range_tabs(selected: ChartRange, _cx: &App, shell: &Entity<Shell>) -> i
             }),
     )
 }
-
-const MATERIAL_COLORS_DARK: [u32; 5] = [0xe4e4e7, 0x60a5fa, 0xfbbf24, 0x4ade80, 0xf472b6];
-const MATERIAL_COLORS_LIGHT: [u32; 5] = [0x27272a, 0x2563eb, 0xd97706, 0x16a34a, 0xdb2777];
 
 fn nice_chart_max(max: f64) -> f64 {
     if max <= 0.0 {
@@ -641,13 +790,10 @@ fn range_dates(range: ChartRange) -> Vec<(String, SharedString)> {
 fn material_series(
     overview: &DashboardOverview,
     range: ChartRange,
-    dark: bool,
+    cx: &App,
 ) -> (Vec<MaterialSeriesInfo>, Vec<MaterialDay>, f64) {
-    let palette = if dark {
-        MATERIAL_COLORS_DARK
-    } else {
-        MATERIAL_COLORS_LIGHT
-    };
+    let t = cx.theme();
+    let palette = [t.info, t.primary, t.chart_2, t.chart_3, t.chart_1];
     let dates = range_dates(range);
     let cutoff = dates.first().map(|(key, _)| key.as_str()).unwrap_or("");
     let mut totals: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
@@ -664,9 +810,10 @@ fn material_series(
     let series: Vec<MaterialSeriesInfo> = materials
         .iter()
         .enumerate()
-        .map(|(index, (name, _))| MaterialSeriesInfo {
+        .map(|(index, (name, total))| MaterialSeriesInfo {
             name: name.clone().into(),
-            color: gpui_kit::rgb(palette[index % palette.len()]).into(),
+            total: *total,
+            color: palette[index % palette.len()],
         })
         .collect();
     let days: Vec<MaterialDay> = dates
@@ -704,7 +851,7 @@ fn material_chart(
         chart = chart
             .y(move |day| day.values[index])
             .stroke(color)
-            .fill(color.opacity(0.06))
+            .fill(color.opacity(0.09))
             .name(info.name.clone());
     }
     chart
@@ -718,7 +865,7 @@ fn material_chart(
         .y_tick_format(|value| i18n::count_format(Lang::En, value.round()))
         .x_tick_count(6)
         .grid(true)
-        .grid_dashed(true)
+        .grid_dashed(false)
         .tooltip_value(|_, _, value| i18n::count_format(Lang::En, value).into())
         .accessibility_label(control_label("projects.chart.title"))
 }
@@ -728,11 +875,7 @@ fn projects_chart_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
     let muted = cx.theme().muted_foreground;
     let range = view.range;
     let (series, days, max) = match view.dashboard {
-        Some(overview) => material_series(
-            overview,
-            range,
-            cx.theme().mode == gpui_kit::component::theme::ThemeMode::Dark,
-        ),
+        Some(overview) => material_series(overview, range, cx),
         None => (Vec::new(), Vec::new(), 0.0),
     };
     let range_label = control_label(range.label_key()).to_lowercase();
@@ -748,29 +891,42 @@ fn projects_chart_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
         .p_4()
         .when(view.compact_projects_chart, |chart| chart.gap_2().p_3())
         .w_full()
+        .bg(cx.theme().group_box)
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(cx.theme().border)
-        .child(section_header(
-            control_label("projects.chart.title"),
-            Some(subtitle),
-            chart_range_tabs(range, cx, shell),
-            cx,
-        ))
+        .child(
+            section_header(
+                control_label("projects.chart.title"),
+                Some(subtitle),
+                chart_range_tabs(range, cx, shell),
+                cx,
+            )
+            .items_center()
+            .flex_wrap()
+            .gap_2(),
+        )
         .when(!empty, |this| {
             this.child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(16.))
+                    .gap_x_4()
+                    .gap_y_1()
                     .children(series.iter().map(|info| {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .child(div().size(px(8.)).rounded(px(999.)).bg(info.color))
-                            .child(div().text_xs().text_color(muted).child(info.name.clone()))
+                            .gap_1p5()
+                            .text_xs()
+                            .child(div().size_2().rounded_full().bg(info.color))
+                            .child(div().text_color(muted).child(info.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(i18n::count_format(Lang::En, info.total.into())),
+                            )
                     })),
             )
         })
@@ -806,9 +962,9 @@ fn projects_chart_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
                 })
                 .when(!empty, |this| {
                     this.h(if view.compact_projects_chart {
-                        rems(8.)
+                        rems(7.)
                     } else {
-                        rems(15.)
+                        rems(10.)
                     })
                     .child(material_chart(&series, &days, max))
                 }),
@@ -915,18 +1071,27 @@ fn project_status_badge(status: ProjectTableStatus, cx: &App) -> impl IntoElemen
     let color = match status {
         ProjectTableStatus::Exported => cx.theme().success,
         ProjectTableStatus::InProgress => cx.theme().warning,
-        ProjectTableStatus::ReadyToExport => cx.theme().primary,
+        ProjectTableStatus::ReadyToExport => cx.theme().info,
         ProjectTableStatus::Empty => cx.theme().muted_foreground,
     };
+    status_badge(control_label(status.label_key()), color)
+}
 
+fn status_badge(label: SharedString, color: Hsla) -> impl IntoElement {
     div()
         .flex()
+        .flex_shrink_0()
         .items_center()
-        .gap(px(6.))
-        .text_xs()
-        .text_color(cx.theme().foreground)
-        .child(div().size(px(6.)).rounded(px(999.)).bg(color))
-        .child(control_label(status.label_key()))
+        .gap(px(5.))
+        .px(px(6.))
+        .h(px(19.))
+        .rounded(crate::theme::RADIUS)
+        .bg(color.opacity(0.13))
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .child(div().size_1p5().rounded_full().bg(color))
+        .child(label)
 }
 
 fn table_header_cell(label: SharedString, width: Option<Pixels>, cx: &App) -> gpui_kit::Div {
@@ -948,9 +1113,11 @@ fn table_number_cell(value: SharedString, width: Pixels, cx: &App) -> gpui_kit::
         .w(width)
         .flex_shrink_0()
         .flex()
-        .justify_start()
-        .text_left()
-        .text_sm()
+        .justify_end()
+        .text_right()
+        .text_size(rems(0.8125))
+        .font_family(crate::theme::MONO)
+        .font_features(crate::theme::tabular_numbers())
         .font_weight(FontWeight::MEDIUM)
         .text_color(cx.theme().foreground)
         .child(value)
@@ -1008,7 +1175,7 @@ fn projects_table_row(
     let border = cx.theme().border;
     let selected = view.project_table.selected.contains(&row.id);
     let hover = cx.theme().muted.opacity(0.5);
-    let selected_bg = cx.theme().muted;
+    let selected_bg = cx.theme().accent;
     let muted = cx.theme().muted_foreground;
     let open_shell = shell.clone();
     let open_id = row.id.clone();
@@ -1043,7 +1210,7 @@ fn projects_table_row(
                 .min_w_0()
                 .truncate()
                 .text_left()
-                .text_sm()
+                .text_size(rems(0.8125))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(cx.theme().foreground)
                 .child(row.name.clone()),
@@ -1055,7 +1222,7 @@ fn projects_table_row(
                     .min_w(px(0.))
                     .truncate()
                     .text_left()
-                    .text_sm()
+                    .text_size(rems(0.8125))
                     .text_color(muted)
                     .child(row.organizer.clone()),
             )
@@ -1067,7 +1234,7 @@ fn projects_table_row(
                     .min_w(px(0.))
                     .truncate()
                     .text_left()
-                    .text_sm()
+                    .text_size(rems(0.8125))
                     .text_color(cx.theme().foreground)
                     .child(row.material.clone()),
             )
@@ -1079,9 +1246,7 @@ fn projects_table_row(
                         "projects-row-quantity-{}",
                         row.id
                     )))
-                    .test_support()
-                    .justify_end()
-                    .text_right(),
+                    .test_support(),
             )
         })
         .when(view.project_table.shows(Column::Status), |this| {
@@ -1113,7 +1278,7 @@ fn projects_table_row(
         .px_4()
         .gap_3()
         .when(selected, move |this| this.bg(selected_bg))
-        .hover(move |style| style.bg(hover))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
         .when(!last, move |this| this.border_b_1().border_color(border))
         .child(TableKind::Projects.row_checkbox(&row.id, &row.name, selected, shell))
         .child(content)
@@ -1461,6 +1626,7 @@ fn projects_table_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
             div()
                 .id("projects-table-card")
                 .test_support()
+                .bg(cx.theme().group_box)
                 .w_full()
                 .rounded(cx.theme().radius)
                 .border_1()
@@ -1471,12 +1637,22 @@ fn projects_table_card(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl
                 .when(total_rows == 0, |p| {
                     p.child(
                         div()
-                            .h(px(100.))
+                            .min_h(rems(6.25))
                             .flex()
+                            .flex_col()
+                            .gap_1()
                             .items_center()
                             .justify_center()
                             .text_sm()
                             .text_color(muted)
+                            .when(!archived && view.projects.is_empty(), |empty| {
+                                empty.child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(cx.theme().foreground)
+                                        .child(control_label("projects.emptyTitle")),
+                                )
+                            })
                             .child(control_label(if archived {
                                 "projects.table.emptyArchived"
                             } else if view.projects.is_empty() {
@@ -1530,55 +1706,51 @@ fn projects_page(
     cx: &App,
     shell: &Entity<Shell>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let (total_projects, sheets, active, in_progress, recent_sheets) = match view.dashboard {
-        Some(overview) => (
-            overview.total_projects,
-            overview.total_sheets,
-            overview.active_projects,
-            overview.wristbands_in_progress,
-            overview.sheets_exported_last_30_days,
-        ),
-        None => (0, 0, 0, 0, 0),
-    };
     let total_units: u32 = view
         .wristbands
         .iter()
         .filter(|item| !item.archived)
         .map(|item| item.quantity)
         .sum();
-    let projects_description = if active == 0 {
-        control_label("dashboard.projectsUpToDate")
-    } else {
-        control_label_n("dashboard.projectsActive", active)
-    };
-    let wristbands_description = if in_progress == 0 {
-        control_label("projects.card.wristbandsDone")
-    } else {
-        control_label_n("projects.card.wristbandsTrend", in_progress)
-    };
-    let cards = [
-        MetricCardData {
-            id: "projects-card",
-            label: control_label("dashboard.projects"),
-            value: total_projects,
-            description: projects_description,
-            note: control_label("projects.card.projectsNote"),
-        },
-        MetricCardData {
-            id: "wristbands-card",
-            label: control_label("dashboard.wristbands"),
-            value: total_units,
-            description: wristbands_description,
-            note: control_label("projects.card.wristbandsNote"),
-        },
-        MetricCardData {
-            id: "sheets-card",
-            label: control_label("dashboard.sheets"),
-            value: sheets,
-            description: control_label_n("projects.card.sheetsTrend", recent_sheets),
-            note: control_label("projects.card.sheetsNote"),
-        },
-    ];
+    let summary = div()
+        .flex()
+        .gap_3()
+        .w_full()
+        .child(metric_card(
+            "projects-card",
+            CatalogIcon::FolderKanban,
+            control_label("dashboard.projects"),
+            view.dashboard.map(|o| o.total_projects),
+            view.dashboard.map(|o| match o.active_projects {
+                0 => control_label("dashboard.projectsUpToDate"),
+                active => control_label_n("dashboard.projectsActive", active),
+            }),
+            control_label("projects.card.projectsNote"),
+            cx,
+        ))
+        .child(metric_card(
+            "wristbands-card",
+            CatalogIcon::Ticket,
+            control_label("dashboard.wristbands"),
+            Some(total_units),
+            view.dashboard.map(|o| match o.wristbands_in_progress {
+                0 => control_label("projects.card.wristbandsDone"),
+                count => control_label_n("projects.card.wristbandsTrend", count),
+            }),
+            control_label("projects.card.wristbandsNote"),
+            cx,
+        ))
+        .child(metric_card(
+            "sheets-card",
+            CatalogIcon::Printer,
+            control_label("dashboard.sheets"),
+            view.dashboard.map(|o| o.total_sheets),
+            view.dashboard.map(|o| {
+                control_label_n("projects.card.sheetsTrend", o.sheets_exported_last_30_days)
+            }),
+            control_label("projects.card.sheetsNote"),
+            cx,
+        ));
     div()
         .id("projects-page")
         .flex_1()
@@ -1592,34 +1764,13 @@ fn projects_page(
                 .gap_4()
                 .p_6()
                 .w_full()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_xl()
-                                .line_height(rems(1.75))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().foreground)
-                                .child(control_label("nav.projectsSection")),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .line_height(rems(1.25))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(control_label("projects.description")),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_4()
-                        .w_full()
-                        .children(cards.iter().map(|card| metric_card(card, cx))),
-                )
+                .child(page_heading(
+                    "projects",
+                    control_label("nav.projectsSection"),
+                    control_label("projects.description"),
+                    cx,
+                ))
+                .child(summary)
                 .child(projects_chart_card(view, cx, shell))
                 .when_some(view.delete_error, |p, error| {
                     p.child(
@@ -1635,76 +1786,15 @@ fn projects_page(
         )
 }
 
-fn detail_stat_card(
-    id: &'static str,
-    label: SharedString,
-    value: u32,
-    note: SharedString,
-    cx: &App,
-) -> impl IntoElement {
-    let border = cx.theme().border;
-    let fg = cx.theme().foreground;
-    let muted = cx.theme().muted_foreground;
-
-    div()
-        .id(id)
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .flex_1()
-        .min_w_0()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(border)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .line_height(rems(1.25))
-                        .text_color(muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_2xl()
-                        .line_height(rems(1.75))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(i18n::count_format(Lang::En, f64::from(value))),
-                ),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .line_height(rems(1.))
-                .text_color(muted)
-                .child(note),
-        )
-}
-
 fn wristband_status_badge(status: WristbandStatusDto, cx: &App) -> impl IntoElement {
-    let (color, key) = match status {
-        WristbandStatusDto::InProgress => (cx.theme().warning, "projects.status.inProgress"),
-        WristbandStatusDto::ReadyToExport => (cx.theme().primary, "projects.status.readyToExport"),
-        WristbandStatusDto::Exported => (cx.theme().success, "projects.status.exported"),
-    };
-
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_xs()
-        .text_color(cx.theme().foreground)
-        .child(div().size(px(6.)).rounded(px(999.)).bg(color))
-        .child(control_label(key))
+    project_status_badge(
+        match status {
+            WristbandStatusDto::InProgress => ProjectTableStatus::InProgress,
+            WristbandStatusDto::ReadyToExport => ProjectTableStatus::ReadyToExport,
+            WristbandStatusDto::Exported => ProjectTableStatus::Exported,
+        },
+        cx,
+    )
 }
 
 fn detail_table_toolbar(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
@@ -1716,6 +1806,7 @@ fn detail_table_toolbar(view: &PageView, cx: &App, shell: &Entity<Shell>) -> imp
         )
         .primary()
         .cursor_pointer()
+        .icon(CatalogIcon::Plus)
         .label(control_label("projects.addWristband"))
         .on_click(move |_, window, cx| {
             add_shell.update(cx, |this, cx| this.open_wristband_form(window, cx));
@@ -1749,7 +1840,14 @@ fn detail_table_toolbar(view: &PageView, cx: &App, shell: &Entity<Shell>) -> imp
         .child(add);
 
     div().w_full().pb_4().child(
-        section_header(control_label("projects.chart.title"), None, actions, cx).items_center(),
+        section_header(
+            control_label("projects.wristbands"),
+            None,
+            actions.flex_wrap(),
+            cx,
+        )
+        .items_center()
+        .flex_wrap(),
     )
 }
 
@@ -1763,7 +1861,7 @@ fn detail_table_row(
     let border = cx.theme().border;
     let selected = view.wristband_table.selected.contains(&item.id);
     let hover = cx.theme().muted.opacity(0.5);
-    let selected_bg = cx.theme().muted;
+    let selected_bg = cx.theme().accent;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
     let open_shell = shell.clone();
@@ -1779,7 +1877,7 @@ fn detail_table_row(
         .px_4()
         .gap_3()
         .when(selected, move |this| this.bg(selected_bg))
-        .hover(move |style| style.bg(hover))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
         .when(!last, move |this| this.border_b_1().border_color(border))
         .child(TableKind::Wristbands.row_checkbox(&item.id, &item.name, selected, shell))
         .child(
@@ -1798,7 +1896,7 @@ fn detail_table_row(
                 .min_w_0()
                 .truncate()
                 .text_left()
-                .text_sm()
+                .text_size(rems(0.8125))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
                 .border_t_1()
@@ -1817,7 +1915,7 @@ fn detail_table_row(
                     .min_w(px(0.))
                     .truncate()
                     .text_left()
-                    .text_sm()
+                    .text_size(rems(0.8125))
                     .text_color(muted)
                     .child(dash_or(&item.description)),
             )
@@ -1829,7 +1927,7 @@ fn detail_table_row(
                     .flex_shrink_0()
                     .truncate()
                     .text_left()
-                    .text_sm()
+                    .text_size(rems(0.8125))
                     .text_color(muted)
                     .child(SharedString::from(item.category.clone())),
             )
@@ -1841,7 +1939,7 @@ fn detail_table_row(
                     .min_w(px(0.))
                     .truncate()
                     .text_left()
-                    .text_sm()
+                    .text_size(rems(0.8125))
                     .text_color(fg)
                     .child(SharedString::from(if item.material.trim().is_empty() {
                         "-".to_owned()
@@ -1958,6 +2056,7 @@ fn detail_table_card(
             div()
                 .id("detail-table-card")
                 .test_support()
+                .bg(cx.theme().group_box)
                 .w_full()
                 .rounded(cx.theme().radius)
                 .border_1()
@@ -1968,7 +2067,7 @@ fn detail_table_card(
                 .when(total_rows == 0, |p| {
                     p.child(
                         div()
-                            .h(px(100.))
+                            .min_h(rems(6.25))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2028,8 +2127,6 @@ fn project_detail_page(
     cx: &App,
     shell: &Entity<Shell>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
     let items: Vec<&WristbandDto> = view
         .wristbands
         .iter()
@@ -2051,7 +2148,7 @@ fn project_detail_page(
             parts.push(project.description.trim());
         }
         if parts.is_empty() {
-            "-".into()
+            control_label("projects.detail.subtitle")
         } else {
             parts.join(" · ").into()
         }
@@ -2069,55 +2166,45 @@ fn project_detail_page(
                 .gap_4()
                 .p_6()
                 .w_full()
+                .child(page_heading(
+                    "project-detail",
+                    project.name.clone().into(),
+                    subtitle,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .id("project-detail-title")
-                                .test_support()
-                                .text_xl()
-                                .line_height(rems(1.75))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(project.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .id("project-detail-subtitle")
-                                .test_support()
-                                .text_sm()
-                                .line_height(rems(1.25))
-                                .text_color(muted)
-                                .child(subtitle),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_4()
+                        .gap_3()
                         .w_full()
-                        .child(detail_stat_card(
+                        .child(metric_card(
                             "detail-wristbands-card",
+                            CatalogIcon::Ticket,
                             control_label("dashboard.wristbands"),
-                            items.len() as u32,
-                            dash_or(&project.organizer),
+                            Some(items.len() as u32),
+                            None,
+                            control_label(if view.show_archived_wristbands {
+                                "projects.detail.archivedDesigns"
+                            } else {
+                                "projects.detail.designs"
+                            }),
                             cx,
                         ))
-                        .child(detail_stat_card(
+                        .child(metric_card(
                             "detail-quantity-card",
+                            CatalogIcon::Layers,
                             control_label("projects.table.quantity"),
-                            total_quantity,
+                            Some(total_quantity),
+                            None,
                             control_label("projects.detail.quantityNote"),
                             cx,
                         ))
-                        .child(detail_stat_card(
+                        .child(metric_card(
                             "detail-exported-card",
+                            CatalogIcon::CircleCheck,
                             control_label("projects.status.exported"),
-                            exported_count as u32,
+                            Some(exported_count as u32),
+                            None,
                             control_label("projects.detail.exportedNote"),
                             cx,
                         )),
@@ -2178,8 +2265,6 @@ fn wristband_detail_page(
     cx: &App,
     shell: &Entity<Shell>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
     let border = cx.theme().border;
     let subtitle: SharedString = {
         let mut parts: Vec<&str> = Vec::new();
@@ -2189,11 +2274,9 @@ fn wristband_detail_page(
         if !item.material.trim().is_empty() {
             parts.push(item.material.trim());
         }
-        if parts.is_empty() {
-            "-".into()
-        } else {
-            parts.join(" · ").into()
-        }
+        let quantity = control_label_n("gpui.projects.wristbandCount", item.quantity);
+        parts.push(quantity.as_ref());
+        parts.join(" · ").into()
     };
     let stepper_shell = shell.clone();
     // Controlled from view.wizard_step each render: set_wizard_step's guard
@@ -2309,32 +2392,17 @@ fn wristband_detail_page(
         .w_full()
         .bg(cx.theme().background)
         .child(
-            div().px_6().pt_6().pb_4().w_full().flex_shrink_0().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("wristband-detail-title")
-                            .test_support()
-                            .text_xl()
-                            .line_height(rems(1.75))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(SharedString::from(item.name.clone())),
-                    )
-                    .child(
-                        div()
-                            .id("wristband-detail-subtitle")
-                            .test_support()
-                            .text_sm()
-                            .line_height(rems(1.25))
-                            .text_color(muted)
-                            .child(subtitle),
-                    ),
-            ),
+            div()
+                .px_6()
+                .pt_4()
+                .w_full()
+                .flex_shrink_0()
+                .child(page_heading(
+                    "wristband-detail",
+                    item.name.clone().into(),
+                    subtitle,
+                    cx,
+                )),
         )
         .child(stepper)
         .child(step_body)
@@ -2342,6 +2410,7 @@ fn wristband_detail_page(
 
 struct PageView<'a> {
     records: &'a Entity<records::Records>,
+    editing_form: bool,
     compact_projects_chart: bool,
     delete_error: Option<&'a str>,
     page_focus: Option<&'a PageFocus>,
@@ -2444,14 +2513,13 @@ fn settings_page(
                 .gap_4()
                 .p_6()
                 .w_full()
-                .child(
-                    div()
-                        .text_xl()
-                        .line_height(rems(1.75))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(control_label(SidebarSection::Settings.title_key())),
-                )
+                .max_w(rems(42.))
+                .child(page_heading(
+                    "settings",
+                    control_label(SidebarSection::Settings.title_key()),
+                    control_label("settings.themeText"),
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()
@@ -2491,10 +2559,15 @@ fn settings_page(
                                                 .flex()
                                                 .items_center()
                                                 .px_3()
-                                                .py_2()
+                                                .py_3()
+                                                .gap_3()
                                                 .rounded(theme.radius)
+                                                .child(
+                                                    Icon::new(theme_icon(choice))
+                                                        .text_color(theme.muted_foreground),
+                                                )
                                                 .when(choice == view.theme, |this| {
-                                                    this.bg(cx.theme().muted)
+                                                    this.bg(cx.theme().accent)
                                                 })
                                                 .hover(move |style| style.bg(hover))
                                                 .on_click(move |_, window, cx| {
@@ -2545,6 +2618,17 @@ fn workspace_page(view: &PageView, cx: &App, shell: &Entity<Shell>) -> impl Into
         .flex_col()
         .bg(cx.theme().background)
         .child(page)
+        .with_animation(
+            SharedString::from(format!(
+                "stage-{}-{:?}-{}-{}",
+                view.section.title_key(),
+                view.wizard_step,
+                view.open_project.is_some(),
+                view.open_wristband.is_some()
+            )),
+            motion::ease(165),
+            |d, t| d.opacity(0.65 + t * 0.35),
+        )
 }
 
 fn panel_empty(_cx: &App) -> impl IntoElement {
@@ -2777,13 +2861,13 @@ impl Shell {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
                             .child(
                                 div()
                                     .id("project-form-title")
                                     .test_support()
-                                    .text_xl()
-                                    .line_height(rems(1.75))
+                                    .font_family(crate::theme::display_font())
+                                    .text_size(rems(1.125))
+                                    .line_height(rems(1.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(control_label(if editing {
@@ -2797,7 +2881,7 @@ impl Shell {
                                     div()
                                         .id("project-form-description")
                                         .test_support()
-                                        .text_sm()
+                                        .text_xs()
                                         .line_height(rems(1.25))
                                         .text_color(muted)
                                         .child(control_label("projects.panel.newDescription")),
@@ -3045,13 +3129,13 @@ impl Shell {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
                             .child(
                                 div()
                                     .id("wristband-form-title")
                                     .test_support()
-                                    .text_xl()
-                                    .line_height(rems(1.75))
+                                    .font_family(crate::theme::display_font())
+                                    .text_size(rems(1.125))
+                                    .line_height(rems(1.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(control_label(if editing {
@@ -3064,7 +3148,7 @@ impl Shell {
                                 div()
                                     .id("wristband-form-subtitle")
                                     .test_support()
-                                    .text_sm()
+                                    .text_xs()
                                     .line_height(rems(1.25))
                                     .text_color(muted)
                                     .child(
@@ -3170,7 +3254,7 @@ impl Shell {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .border_l_1()
             .border_color(cx.theme().border)
             .child(body)
@@ -3293,7 +3377,7 @@ fn icon_button(
         .justify_center()
         .items_center()
         .w(CONTROL_WIDTH)
-        .h(TITLE_BAR_H - TITLE_BAR_BORDER_H)
+        .h_full()
         .flex_shrink_0()
         .cursor_pointer()
         .text_color(cx.theme().foreground)
@@ -3456,19 +3540,55 @@ struct NavBarData {
     search_hits: Vec<NavSearchHit>,
 }
 
-fn nav_field_surface(cx: &App) -> gpui_kit::Div {
+// The native editor paints both the placeholder and typed text on the same baseline.
+fn search_field(
+    input: &Entity<InputState>,
+    title: SharedString,
+    clear: bool,
+    cx: &App,
+) -> gpui_kit::Div {
+    let focus = input.focus_handle(cx);
     div()
-        .rounded(cx.theme().radius)
+        .flex()
+        .items_center()
+        .min_w_0()
+        .h_8()
+        .px(px(10.))
+        .gap_2()
+        .rounded(crate::theme::RADIUS)
         .border_1()
         .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
+        .bg(cx.theme().group_box)
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+        .child(
+            div()
+                .id("search-icon")
+                .test_support()
+                .size_4()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(CatalogIcon::Search).size_4()),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(input)
+                    .small()
+                    .cleanable(clear)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .px_0()
+                    .text_size(rems(0.8125))
+                    .aria_label(title),
+            ),
+        )
 }
 
-/// Navigation bar under the title bar, after the reference shell:
-/// Back/Forward arrows, a breadcrumb address area (ancestor
-/// segments navigate), and a global search box on the right
-/// whose dropdown jumps to matching projects/wristbands.
-fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
+/// Project navigation and local search share the Studio title bar.
+fn nav_bar(data: &NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElement {
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
@@ -3478,15 +3598,9 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
 
     // Breadcrumb segments: (label, click target); `None` is the
     // current page, rendered inert.
-    let list_location = NavLocation {
-        section: SidebarSection::Projects,
-        project: None,
-        wristband: None,
-        wizard_step: WizardStep::Artwork,
-    };
+    let list_location = NavLocation::root(SidebarSection::Projects);
     let mut crumbs: Vec<(SharedString, Option<NavLocation>)> = Vec::new();
     {
-        crumbs.push((control_label("mode.studio"), Some(list_location.clone())));
         if data.section != SidebarSection::Projects {
             crumbs.push((control_label(data.section.title_key()), None));
         } else {
@@ -3518,8 +3632,9 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
     }
 
     let mut crumb_items: Vec<gpui_kit::AnyElement> = Vec::new();
-    for (ix, (label, target)) in crumbs.iter().enumerate() {
-        if ix > 0 {
+    for (position, (label, target)) in crumbs.iter().enumerate() {
+        let ix = position + 1;
+        if position > 0 {
             crumb_items.push(
                 div()
                     .id(("nav-chevron", ix))
@@ -3544,28 +3659,14 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
                 .ghost()
                 .min_w_0()
                 .h_full()
-                .when(ix == 0, |b| {
-                    b.small()
-                        .w_full()
-                        .icon(CatalogIcon::House)
-                        .accessibility_label(control_label("nav.home"))
-                })
-                .when(ix != 0, |b| b.px_1().label(label.clone()))
+                .px_1()
+                .label(label.clone())
                 .when(ix == 1, |b| b.flex_shrink_0())
                 .when(ix > 1, |b| b.max_w(relative(0.4)).tooltip(label.clone()))
                 .on_click(move |_, _, cx| {
                     shell.update(cx, |s, cx| s.navigate_to(location.clone(), cx))
                 });
-            if ix == 0 {
-                div()
-                    .h_full()
-                    .aspect_square()
-                    .flex_shrink_0()
-                    .child(button)
-                    .into_any_element()
-            } else {
-                button.into_any_element()
-            }
+            button.into_any_element()
         } else {
             div()
                 .id(("nav-crumb", ix))
@@ -3653,14 +3754,11 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .h(NAV_BAR_H)
-        .px(px(8.))
-        .w_full()
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(border)
-        .bg(cx.theme().background)
+        .gap_2()
+        .h_full()
+        .px_3()
+        .flex_1()
+        .min_w_0()
         .child(
             div()
                 .flex()
@@ -3689,6 +3787,7 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
         .child(
             div()
                 .id("nav-breadcrumb")
+                .window_control_area(WindowControlArea::Drag)
                 .test_support()
                 .relative()
                 .flex()
@@ -3698,40 +3797,27 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
                 .gap_1()
                 .flex_1()
                 .min_w_0()
-                // Paint the border without subtracting it from the equal insets.
-                .child(nav_field_surface(cx).absolute().inset_0())
                 .children(crumb_items),
         )
         .child(
             div()
                 .relative()
                 .w_64()
+                .when(data.wristband.is_some(), |field| {
+                    field.max_w(relative(0.28))
+                })
                 .flex_shrink_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    nav_field_surface(cx)
-                        .id("nav-search")
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.))
-                        .px_2()
-                        .w_full()
-                        .h_8()
-                        .child(
-                            Icon::new(CatalogIcon::Search)
-                                .text_color(muted)
-                                .flex_shrink_0(),
-                        )
-                        .child(
-                            div().flex_1().min_w(px(0.)).child(
-                                Input::new(&data.search_input)
-                                    .aria_label(control_label("nav.searchLabel"))
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false),
-                            ),
-                        ),
+                    search_field(
+                        &data.search_input,
+                        control_label("nav.searchLabel"),
+                        false,
+                        cx,
+                    )
+                    .id("nav-search")
+                    .test_support()
+                    .w_full(),
                 )
                 .when(data.search_open, |this| {
                     this.child(
@@ -3774,51 +3860,81 @@ fn nav_bar(data: NavBarData, cx: &App, shell: &Entity<Shell>) -> impl IntoElemen
         )
 }
 
-#[allow(clippy::too_many_arguments)]
+fn title_bar_brand(
+    cx: &App,
+    expanded: bool,
+    logo: impl IntoElement,
+    toggle: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .id("title-bar-brand")
+        .test_support()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h_full()
+        .w(SIDE_PANE_WIDTH)
+        .pl_5()
+        .pr_3()
+        .justify_between()
+        .when(expanded, |brand| {
+            brand
+                .bg(cx.theme().sidebar)
+                .border_r_1()
+                .border_color(cx.theme().border)
+        })
+        .child(logo)
+        .child(toggle)
+}
+
+fn title_bar_frame(
+    window: &Window,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+    let radii = window_corner_radii(window, cx);
+    div()
+        .id("title-bar")
+        .test_support()
+        .flex()
+        .items_center()
+        .h(TITLE_BAR_H)
+        .flex_shrink_0()
+        .bg(cx.theme().background)
+        .border_b(TITLE_BAR_BORDER_H)
+        .border_color(cx.theme().title_bar_border)
+        .rounded_tl(radii.top_left)
+        .rounded_tr(radii.top_right)
+}
+
+fn settings_button(open: impl Fn(&mut App) + 'static) -> impl IntoElement {
+    let settings = control_label("nav.settings");
+    Button::new("window-settings")
+        .cursor_pointer()
+        .ghost()
+        .w(CONTROL_WIDTH)
+        .h(TITLE_BAR_H - TITLE_BAR_BORDER_H)
+        .icon(CatalogIcon::Settings)
+        .accessibility_label(settings.clone())
+        .tooltip(settings)
+        .on_click(move |_, _, cx| open(cx))
+}
+
 fn title_bar_actions(
     window: &Window,
     cx: &App,
     overlay: &Entity<TooltipOverlay>,
     theme: ThemeChoice,
     shell: &Entity<Shell>,
-    sidebar_open: bool,
     panel_open: bool,
     panel_available: bool,
 ) -> impl IntoElement {
     let corner = window_corner_radii(window, cx).top_right;
-    let (maximize_icon, maximize_label) = if window.is_maximized() {
-        (CatalogIcon::WindowRestore, "window.restore")
-    } else {
-        (CatalogIcon::WindowMaximize, "window.maximize")
-    };
 
     div()
         .flex()
         .items_center()
         .h_full()
         .flex_shrink_0()
-        .child({
-            let sidebar_shell = shell.clone();
-            icon_button(
-                cx,
-                overlay,
-                "window-sidebar-toggle",
-                Icon::new(if sidebar_open {
-                    CatalogIcon::PanelLeftClose
-                } else {
-                    CatalogIcon::PanelLeftOpen
-                }),
-                control_label(if sidebar_open {
-                    "sidebar.hide"
-                } else {
-                    "sidebar.show"
-                }),
-                false,
-                corner,
-                None,
-                move |_, cx| sidebar_shell.update(cx, |this, cx| this.toggle_sidebar(cx)),
-            )
-        })
         .when(panel_available, |this| {
             this.child({
                 let panel_shell = shell.clone();
@@ -3846,19 +3962,32 @@ fn title_bar_actions(
         .child(appearance_menu(shell, theme))
         .child({
             let settings_shell = shell.clone();
-            let settings = control_label("nav.settings");
-            Button::new("window-settings")
-                .cursor_pointer()
-                .ghost()
-                .w(CONTROL_WIDTH)
-                .h(TITLE_BAR_H - TITLE_BAR_BORDER_H)
-                .icon(CatalogIcon::Settings)
-                .accessibility_label(settings.clone())
-                .tooltip(settings)
-                .on_click(move |_, _, cx| {
-                    settings_shell.update(cx, |s, cx| s.open_section(SidebarSection::Settings, cx))
-                })
+            settings_button(move |cx| {
+                settings_shell.update(cx, |s, cx| s.open_section(SidebarSection::Settings, cx))
+            })
         })
+        .child(window_controls(window, cx, overlay, false))
+}
+
+fn window_controls(
+    window: &Window,
+    cx: &App,
+    overlay: &Entity<TooltipOverlay>,
+    square: bool,
+) -> impl IntoElement {
+    let corner = window_corner_radii(window, cx).top_right;
+    let (maximize_icon, maximize_label) = if window.is_maximized() {
+        (CatalogIcon::WindowRestore, "window.restore")
+    } else {
+        (CatalogIcon::WindowMaximize, "window.maximize")
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h_full()
+        .when(square, |d| d.h(CONTROL_WIDTH).gap_1().pr_1())
         .child(title_bar_separator(cx))
         .child(icon_button(
             cx,
@@ -3897,6 +4026,8 @@ fn title_bar_actions(
 
 #[allow(dead_code)] // wired in as pages return
 pub struct Shell {
+    marlow: Entity<marlow::Console>,
+    mode: AppMode,
     records: Entity<records::Records>,
     delete_failure: Option<deletion::DeleteFailure>,
     service: Service,
@@ -4060,7 +4191,7 @@ impl Shell {
         cx: &mut Context<Self>,
         service: Service,
         settings_path: PathBuf,
-        theme: ThemeChoice,
+        settings: Settings,
     ) -> Self {
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme == ThemeChoice::System {
@@ -4135,6 +4266,12 @@ impl Shell {
         let canvas_color_state = cx.new(|cx| ColorPickerState::new(window, cx));
         let records = cx.new(|cx| records::Records::new(service.clone(), window, cx));
         let mut this = Self {
+            marlow: {
+                let parent = cx.entity().downgrade();
+                let file = settings_path.with_file_name("marlow-console.json");
+                cx.new(|cx| marlow::Console::new(parent, file, window, cx))
+            },
+            mode: settings.mode,
             records,
             delete_failure: None,
             service,
@@ -4142,7 +4279,7 @@ impl Shell {
             version: format!("v{}", env!("CARGO_PKG_VERSION")).into(),
             status_context: control_label(SidebarSection::Projects.title_key()),
             settings_path,
-            theme,
+            theme: settings.theme,
             sidebar_open: true,
             panel_open: false,
             section: SidebarSection::Projects,
@@ -4319,7 +4456,8 @@ impl Shell {
             };
             let mut handled = false;
             shell.update(cx, |this, cx| {
-                handled = this.canvas_keystroke(&event.keystroke.clone(), window, cx);
+                handled = this.mode == AppMode::Studio
+                    && this.canvas_keystroke(&event.keystroke.clone(), window, cx);
             });
             if handled {
                 cx.stop_propagation();
@@ -4421,11 +4559,32 @@ impl Shell {
         }
         self.theme = choice;
         crate::theme::set_dark(cx, choice.is_dark(window.appearance()));
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn save_settings(&self) {
         Settings {
-            theme: choice,
+            mode: self.mode,
+            theme: self.theme,
             lang: Lang::En,
         }
         .save(&self.settings_path);
+    }
+
+    fn set_mode(&mut self, mode: AppMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.peek_sidebar = false;
+        self.peek_panel = false;
+        self.peek_since = None;
+        self.nav_search_pending_clear = true;
+        self.nav_search_query.clear();
+        self.nav_search_open = false;
+        self.tooltip.update(cx, |overlay, cx| overlay.hide(cx));
+        self.save_settings();
         cx.notify();
     }
 
@@ -5050,9 +5209,13 @@ impl Shell {
         self.apply_nav_location(location, cx);
     }
 
+    fn search_hits(&self, query: &str) -> Vec<NavSearchHit> {
+        nav_search_results(&self.projects, &self.wristbands, query)
+    }
+
     fn pick_first_nav_search_hit(&mut self, cx: &mut Context<Self>) {
         let query = self.nav_search_input.read(cx).value();
-        let hits = nav_search_results(&self.projects, &self.wristbands, &query);
+        let hits = self.search_hits(&query);
         if let Some(hit) = hits.into_iter().next() {
             self.open_nav_search_hit(hit, cx);
         }
@@ -5543,7 +5706,7 @@ impl Shell {
         let mut changed = false;
         self.peek_pointer = (x, y);
         self.peek_viewport = (width, height);
-        let in_workspace = y >= f32::from(TITLE_BAR_H) && y <= height - 28.;
+        let in_workspace = y >= f32::from(TITLE_BAR_H) && y <= height - f32::from(STATUS_BAR_H);
         if self.sidebar_open && !self.compact_form {
             if self.peek_sidebar {
                 self.peek_sidebar = false;
@@ -5631,7 +5794,7 @@ impl Shell {
         }
         let (x, y) = self.peek_pointer;
         let (width, height) = self.peek_viewport;
-        let in_workspace = y >= f32::from(TITLE_BAR_H) && y <= height - 28.;
+        let in_workspace = y >= f32::from(TITLE_BAR_H) && y <= height - f32::from(STATUS_BAR_H);
         if !in_workspace {
             return;
         }
@@ -5651,6 +5814,11 @@ impl Shell {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.mode == AppMode::Console {
+            self.marlow
+                .update(cx, |console, cx| console.toggle_sidebar(cx));
+            return;
+        }
         if self.compact_form {
             self.peek_sidebar = !self.peek_sidebar;
             cx.notify();
@@ -5701,7 +5869,10 @@ impl Shell {
 
     /// Content controlled by the title-bar toggle and edge peek.
     fn panel_has_content(&self) -> bool {
-        self.project_form.is_some() || self.wristband_form.is_some() || self.preview_panel_content()
+        self.mode == AppMode::Studio
+            && (self.project_form.is_some()
+                || self.wristband_form.is_some()
+                || self.preview_panel_content())
     }
 
     fn preview_panel_content(&self) -> bool {
@@ -5712,7 +5883,8 @@ impl Shell {
     }
 
     fn canvas_panel_content(&self) -> bool {
-        self.project_form.is_none()
+        self.mode == AppMode::Studio
+            && self.project_form.is_none()
             && self.wristband_form.is_none()
             && self.wizard_step == WizardStep::Canvas
             && self.open_wristband.is_some()
@@ -5777,14 +5949,56 @@ impl Shell {
     }
 }
 
+impl Shell {
+    fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
+        let context = match self.mode {
+            AppMode::Console => control_label("console.status"),
+            AppMode::Studio => format!(
+                "{} · {}",
+                control_label("studio.status"),
+                self.status_context
+            )
+            .into(),
+        };
+        div()
+            .id("status-bar")
+            .test_support()
+            .w_full()
+            .flex_shrink_0()
+            .h(if self.mode == AppMode::Console {
+                marlow::STATUS_HEIGHT
+            } else {
+                STATUS_BAR_H
+            })
+            .child(
+                StatusBar::new()
+                    .size_full()
+                    .bg(cx.theme().background)
+                    .border_color(cx.theme().title_bar_border)
+                    .px(px(20.))
+                    .left(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(connection_indicator(cx, &self.tooltip))
+                            .child(div().truncate().child(context)),
+                    )
+                    .right(self.version.clone()),
+            )
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(target) = &mut self.page_focus
+        let console = self.mode == AppMode::Console;
+        let section = self.section;
+        if !console
+            && let Some(target) = &mut self.page_focus
             && std::mem::take(&mut target.pending)
         {
             window.focus(&target.handle, cx);
         }
-        let radii = window_corner_radii(window, cx);
         let shell = cx.entity();
 
         let move_shell = shell.clone();
@@ -5800,6 +6014,15 @@ impl Render for Shell {
             cx.set_cursor_hide_mode(gpui_kit::CursorHideMode::Never);
         } else if !canvas_inspector && let Some(mode) = self.canvas_previous_cursor_mode.take() {
             cx.set_cursor_hide_mode(mode);
+        }
+        if console {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().child(self.marlow.clone()))
+                .child(self.status_bar(cx))
+                .child(self.tooltip.clone());
         }
         let compact_form = (form_open || canvas_inspector) && viewport_width < 1280.;
         self.compact_form = compact_form;
@@ -5823,7 +6046,7 @@ impl Render for Shell {
         let nav_bar_data = NavBarData {
             can_back: !self.nav_back.is_empty(),
             can_forward: !self.nav_forward.is_empty(),
-            section: self.section,
+            section,
             project: self
                 .open_project
                 .as_ref()
@@ -5836,14 +6059,11 @@ impl Render for Shell {
                 .map(|item| (item.id.clone(), item.name.clone())),
             search_input: self.nav_search_input.clone(),
             search_open: self.nav_search_open,
-            search_hits: nav_search_results(
-                &self.projects,
-                &self.wristbands,
-                &self.nav_search_query,
-            ),
+            search_hits: self.search_hits(&self.nav_search_query),
         };
         let page = PageView {
             records: &self.records,
+            editing_form: self.project_form.is_some() || self.wristband_form.is_some(),
             delete_error: self
                 .delete_failure
                 .as_ref()
@@ -5856,7 +6076,7 @@ impl Render for Shell {
             project_archive_error: self.project_archive_error.as_deref(),
             show_archived_wristbands: self.show_archived_wristbands,
             wristband_archive_error: self.wristband_archive_error.as_deref(),
-            section: self.section,
+            section,
             theme: self.theme,
             dashboard: self.dashboard.as_ref(),
             projects: &self.projects,
@@ -5943,7 +6163,9 @@ impl Render for Shell {
             print_busy: self.printing.is_some(),
             merge_plan: self.merge_plan.as_ref(),
         };
-        let wordmark_height = TITLE_BAR_H - TITLE_BAR_BORDER_H - TITLE_BAR_BRAND_INSET * 2.;
+        let sidebar_visible = sidebar_expanded || self.peek_sidebar;
+        let (glyph, hint) = sidebar_toggle(sidebar_visible);
+        let sidebar_shell = shell.clone();
 
         div()
             .relative()
@@ -5987,60 +6209,40 @@ impl Render for Shell {
                 dismiss_shell.update(cx, |this, cx| this.dismiss_menus(cx));
             })
             .child(
-                div()
-                    .id("title-bar")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .h(TITLE_BAR_H)
-                    .flex_shrink_0()
-                    .bg(cx.theme().background)
-                    .border_b(TITLE_BAR_BORDER_H)
-                    .border_color(cx.theme().title_bar_border)
-                    .rounded_tl(radii.top_left)
-                    .rounded_tr(radii.top_right)
-                    .child(
-                        div()
-                            .id("title-bar-brand")
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .flex_shrink_0()
-                            .h_full()
-                            .p(TITLE_BAR_BRAND_INSET)
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(
-                                svg()
-                                    .path("brand/logo.svg")
-                                    .id("title-bar-wordmark")
-                                    .test_support()
-                                    .w(wordmark_height * LOGO_ASPECT)
-                                    .h(wordmark_height)
-                                    .text_color(cx.theme().foreground),
-                            ),
-                    )
-                    .child(
+                title_bar_frame(window, cx)
+                    .child(title_bar_brand(
+                        cx,
+                        sidebar_expanded,
                         div()
                             .id("title-bar-drag")
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .min_w_0()
                             .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(brand_logo("title-bar-wordmark", cx.theme().foreground)),
+                        Button::new("window-sidebar-toggle")
+                            .ghost()
+                            .size_8()
+                            .icon(glyph)
+                            .accessibility_label(hint.clone())
+                            .tooltip(hint)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                sidebar_shell.update(cx, |s, cx| s.toggle_sidebar(cx))
+                            }),
+                    ))
+                    .child(nav_bar(&nav_bar_data, cx, &shell))
                     .child(title_bar_actions(
                         window,
                         cx,
                         &self.tooltip,
                         self.theme,
                         &shell,
-                        sidebar_expanded || self.peek_sidebar,
                         form_open || (canvas_inspector && !self.canvas_panel_hidden),
                         self.panel_has_content() || canvas_inspector,
                     )),
             )
-            .child(nav_bar(nav_bar_data, cx, &shell))
             .child(
                 div()
                     .flex()
@@ -6055,7 +6257,7 @@ impl Render for Shell {
                             .flex_shrink_0()
                             .overflow_hidden()
                             .child(workspace_sidebar(
-                                self.section,
+                                &page,
                                 cx,
                                 &shell,
                                 "app-sidebar",
@@ -6082,24 +6284,19 @@ impl Render for Shell {
                             .w(px(panel_to))
                             .when(form_open, |pane| {
                                 pane.child(self.render_panel(panel_width, cx, &shell))
-                            }),
+                            })
+                            .with_animation(
+                                if form_open {
+                                    "open-panel"
+                                } else {
+                                    "closed-panel"
+                                },
+                                motion::ease(175),
+                                |d, t| d.opacity(0.55 + 0.45 * t),
+                            ),
                     ),
             )
-            .child(
-                StatusBar::new()
-                    .bg(cx.theme().background)
-                    .border_color(cx.theme().title_bar_border)
-                    .px(px(8.))
-                    .left(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(connection_indicator(cx, &self.tooltip))
-                            .child(self.status_context.clone()),
-                    )
-                    .right(self.version.clone()),
-            )
+            .child(self.status_bar(cx))
             .when(peek_active, |this| {
                 this.child(
                     deferred(
@@ -6108,8 +6305,8 @@ impl Render for Shell {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(TITLE_BAR_H + NAV_BAR_H)
-                            .bottom(px(28.))
+                            .top(TITLE_BAR_H)
+                            .bottom(STATUS_BAR_H)
                             .bg(peek_scrim),
                     )
                     .with_priority(2),
@@ -6125,12 +6322,12 @@ impl Render for Shell {
                                 .test_support()
                                 .absolute()
                                 .left_0()
-                                .top(TITLE_BAR_H + NAV_BAR_H)
-                                .bottom(px(28.))
+                                .top(TITLE_BAR_H)
+                                .bottom(STATUS_BAR_H)
                                 .w(SIDE_PANE_WIDTH)
                                 .overflow_hidden()
                                 .child(workspace_sidebar(
-                                    self.section,
+                                    &page,
                                     cx,
                                     &shell,
                                     "app-sidebar-peek",
@@ -6147,8 +6344,8 @@ impl Render for Shell {
                         div()
                             .absolute()
                             .right_0()
-                            .top(TITLE_BAR_H + NAV_BAR_H)
-                            .bottom(px(28.))
+                            .top(TITLE_BAR_H)
+                            .bottom(STATUS_BAR_H)
                             .w(px(peek_panel_width))
                             .overflow_hidden()
                             .child(self.render_panel(panel_width, cx, &shell)),

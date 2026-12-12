@@ -28,6 +28,10 @@ const STUDIO_ASSETS: &[(&str, &[u8])] = &[
         "brand/favicon.svg",
         include_bytes!("../assets/brand/favicon.svg"),
     ),
+    (
+        "brand/eclipse.jpg",
+        include_bytes!("../assets/brand/eclipse.jpg"),
+    ),
     ("brand/logo.svg", include_bytes!("../assets/brand/logo.svg")),
     ("brand/mark.svg", include_bytes!("../assets/brand/mark.svg")),
 ];
@@ -60,7 +64,7 @@ fn main() {
     match startup::claim_instance(&data_dir) {
         startup::Claim::Held => {}
         startup::Claim::HeldByOther => {
-            startup::fail("KEMXTRI Studio is already running.");
+            startup::fail("KEMXTRI is already running.");
         }
         startup::Claim::Failed(reason) => {
             startup::init_log(&data_dir);
@@ -140,13 +144,11 @@ fn main() {
                         ])
                         .expect("Failed to load bundled fonts");
 
-                    let fonts = theme::Fonts::pick(cx);
-                    eprintln!("FONTS sans={} mono={}", fonts.sans, fonts.mono);
-                    theme::apply(cx, &fonts, settings.theme.is_dark(cx.window_appearance()));
+                    theme::init_fonts(cx);
+                    theme::set_dark(cx, settings.theme.is_dark(cx.window_appearance()));
 
                     let service = service.clone();
                     let settings_path = settings_path.clone();
-                    let theme = settings.theme;
                     let window_bounds = WindowBounds::centered(None, size(px(1440.), px(900.)), cx);
                     gpui_kit::open_window(
                         WindowOptions {
@@ -158,12 +160,22 @@ fn main() {
                         cx,
                         move |window, cx| {
                             // Shown by Windows in the taskbar hover thumbnail.
-                            window.set_window_title("KEMXTRI Studio");
+                            window.set_window_title(&i18n::translate(
+                                i18n::Lang::En,
+                                "gpui.appName",
+                                &[],
+                            ));
                             // Come to the front on first open even when launched
                             // from a background terminal (Windows foreground lock).
                             window.activate_window();
                             cx.new(|cx| {
-                                shell::Shell::new(window, cx, service.clone(), settings_path, theme)
+                                shell::Shell::new(
+                                    window,
+                                    cx,
+                                    service.clone(),
+                                    settings_path,
+                                    settings,
+                                )
                             })
                         },
                     )

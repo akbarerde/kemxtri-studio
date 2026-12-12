@@ -1,0 +1,69 @@
+use super::*;
+
+pub(super) fn load() -> HashMap<&'static str, Arc<Image>> {
+    macro_rules! photo {
+        ($name:literal) => {
+            (
+                $name,
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Jpeg,
+                    include_bytes!(concat!("../../../assets/marlow/", $name, ".jpg")).to_vec(),
+                )),
+            )
+        };
+    }
+    HashMap::from([
+        photo!("banner"),
+        photo!("barrel-jean"),
+        photo!("canvas-court-sneaker"),
+        photo!("canvas-crossbody"),
+        photo!("cashmere-cardigan"),
+        photo!("chunky-fisherman"),
+        photo!("customer-01"),
+        photo!("customer-02"),
+        photo!("customer-03"),
+        photo!("customer-04"),
+        photo!("customer-05"),
+        photo!("customer-06"),
+        photo!("customer-07"),
+        photo!("customer-08"),
+        photo!("customer-10"),
+        photo!("customer-11"),
+        photo!("customer-12"),
+        photo!("denim-chore-jacket"),
+        photo!("heavy-cotton-tee"),
+        photo!("knit-column-dress"),
+        photo!("leather-loafer"),
+        photo!("leather-tote"),
+        photo!("linen-boxy-shirt"),
+        photo!("merino-crew"),
+        photo!("mohair-v-neck"),
+        photo!("pleated-wide-trouser"),
+        photo!("poplin-overshirt"),
+        photo!("quilted-liner-jacket"),
+        photo!("ribbed-tank"),
+        photo!("ribbed-turtleneck"),
+        photo!("shirt-dress"),
+        photo!("silk-camisole"),
+        photo!("silk-square-scarf"),
+        photo!("slip-midi-dress"),
+        photo!("smocked-maxi-dress"),
+        photo!("straight-selvedge-jean"),
+        photo!("strappy-sandal"),
+        photo!("striped-breton-top"),
+        photo!("suede-chelsea-boot"),
+        photo!("team-amara"),
+        photo!("team-erde"),
+        photo!("team-hana"),
+        photo!("team-leo"),
+        photo!("team-priya"),
+        photo!("team-tomas"),
+        photo!("trench-coat"),
+        photo!("waxed-field-jacket"),
+        photo!("wide-leg-jean"),
+        photo!("wool-beanie"),
+        photo!("wool-car-coat"),
+        photo!("woven-belt"),
+        photo!("wrap-day-dress"),
+    ])
+}

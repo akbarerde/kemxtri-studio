@@ -213,7 +213,7 @@ impl TableKind {
                                 col.slug()
                             )))
                             .test_support()
-                            .when(self == Self::Projects && *col == Column::Quantity, |cell| {
+                            .when(*col == Column::Quantity, |cell| {
                                 cell.justify_end().text_right()
                             })
                             .when(
